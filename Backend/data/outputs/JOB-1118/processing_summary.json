@@ -1,0 +1,20 @@
+{
+  "workload_type": "Data Processing",
+  "records_processed": 1,
+  "category_distribution": {
+    "General": 1
+  },
+  "primary_metric_column": null,
+  "numeric_columns_processed": [],
+  "excluded_identifier_columns": [],
+  "statistics": {
+    "sum": 0.0,
+    "mean": 0.0,
+    "std_dev": 0.0,
+    "min": 0.0,
+    "max": 0.0
+  },
+  "column_statistics": {},
+  "execution_duration_seconds": 0.0028,
+  "status": "Success"
+}

@@ -142,7 +142,13 @@ export async function scheduleLiveJob(job, file = null) {
     );
   }
 
-  return result;
+  const payload = result.data && typeof result.data === "object" ? result.data : {};
+  return {
+    ...payload,
+    success: result.success,
+    message: result.message,
+    data: result.data,
+  };
 }
 
 export async function executeJob(jobId) {
@@ -162,7 +168,32 @@ export async function executeJob(jobId) {
     throw new Error(result.message || "Failed to execute workload.");
   }
 
-  return mapBackendJob(result.data);
+  return {
+    success: true,
+    message: result.message,
+    job: mapBackendJob(result.data),
+    executionSummary: result.executionSummary ?? null,
+    executionDurationSeconds: result.executionDurationSeconds ?? null,
+    actualRuntimeMinutes: result.actualRuntimeMinutes ?? null,
+    simulatedRuntimeMinutes: result.simulatedRuntimeMinutes ?? null,
+    executionMode: result.executionMode ?? null,
+  };
+}
+
+export async function runDueJobs() {
+  const response = await fetch(`${API_BASE_URL}/jobs/run-due`, {
+    method: "POST",
+  });
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error("Backend returned an invalid response.");
+  }
+  if (!response.ok || result.success === false) {
+    throw new Error(result.message || "Failed to process due jobs.");
+  }
+  return result.data;
 }
 
 export async function updateJobStatus(jobId, status) {
@@ -203,6 +234,7 @@ export function mapBackendJob(job) {
 
     estimatedRuntime: job.estimated_runtime ?? job.estimatedRuntime ?? 0,
     actualRuntime: job.actual_runtime ?? job.actualRuntime ?? null,
+    actualRuntimeSeconds: job.actual_runtime_seconds ?? job.actualRuntimeSeconds ?? null,
 
     deadline: job.deadline,
     selectedTime: job.selected_time ?? job.selectedTime ?? "",
@@ -210,11 +242,20 @@ export function mapBackendJob(job) {
 
     region: job.region || job.selectedRegion || "",
 
-    carbonIntensity: job.carbon_intensity ?? job.carbonIntensity ?? 0,
+    carbonIntensity: job.carbon_intensity ?? job.carbonIntensity ?? null,
+    powerWatts: job.power_watts ?? job.powerWatts ?? null,
 
-    estimatedEnergy: job.estimated_energy ?? job.estimatedEnergy ?? 0,
-    estimatedCO2: job.estimated_co2 ?? job.estimatedCO2 ?? 0,
-    co2Saved: job.co2_saved ?? job.co2Saved ?? 0,
+    estimatedEnergy: job.estimated_energy ?? job.estimatedEnergy ?? null,
+    estimatedCO2: job.estimated_co2 ?? job.estimatedCO2 ?? null,
+    co2Saved: job.co2_saved ?? job.co2Saved ?? null,
+
+    baselineCarbonIntensity: job.baseline_carbon_intensity ?? job.baselineCarbonIntensity ?? null,
+    baselineEnergy: job.baseline_energy ?? job.baselineEnergy ?? null,
+    baselineCo2: job.baseline_co2 ?? job.baselineCo2 ?? null,
+    baselineCostUsd: job.baseline_cost_usd ?? job.baselineCostUsd ?? null,
+    costUsd: job.cost_usd ?? job.costUsd ?? null,
+    co2ReductionPercent: job.co2_reduction_percent ?? job.co2ReductionPercent ?? null,
+    delayMinutes: job.delay_minutes ?? job.delayMinutes ?? null,
 
     status: job.status,
     priority: job.priority,
@@ -223,7 +264,77 @@ export function mapBackendJob(job) {
     fileSizeBytes: job.file_size_bytes ?? job.fileSizeBytes ?? null,
     fileType: job.file_type ?? job.fileType ?? null,
 
+    optimizationObjective: job.optimization_objective ?? job.optimizationObjective ?? "Carbon Priority",
+    executionOutput: job.execution_output ?? job.executionOutput ?? null,
+
     createdAt: job.created_at ?? job.createdAt ?? "",
     completedAt: job.completed_at ?? job.completedAt ?? null,
   };
+}
+
+export async function getAnalytics() {
+  const response = await fetch(`${API_BASE_URL}/analytics`);
+  if (!response.ok) {
+    throw new Error("Failed to fetch analytics");
+  }
+  const result = await response.json();
+  return result.data;
+}
+
+export async function getCarbonHistory(region = null, limit = 50) {
+  let url = `${API_BASE_URL}/carbon/history?limit=${limit}`;
+  if (region) url += `&region=${encodeURIComponent(region)}`;
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error("Failed to fetch carbon history");
+  }
+  const result = await response.json();
+  return result.data || [];
+}
+
+export async function getRegions() {
+  const response = await fetch(`${API_BASE_URL}/regions`);
+  if (!response.ok) {
+    throw new Error("Failed to fetch regions");
+  }
+  const result = await response.json();
+  return result.data || [];
+}
+
+export async function cancelJob(jobId) {
+  const response = await fetch(`${API_BASE_URL}/jobs/${jobId}/cancel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" }
+  });
+  if (!response.ok) {
+    throw new Error("Failed to cancel job");
+  }
+  const result = await response.json();
+  return mapBackendJob(result.data);
+}
+
+export async function scheduleMultiObjective(jobData) {
+  const response = await fetch(`${API_BASE_URL}/schedule-multi-objective`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(jobData)
+  });
+  const result = await response.json();
+  if (!response.ok || !result.success) {
+    throw new Error(result.message || "Multi-objective scheduling failed");
+  }
+  return result.data;
+}
+
+export async function scheduleMultiRegion(jobData) {
+  const response = await fetch(`${API_BASE_URL}/schedule-multi-region`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(jobData)
+  });
+  const result = await response.json();
+  if (!response.ok || !result.success) {
+    throw new Error(result.message || "Multi-region scheduling failed");
+  }
+  return result.data;
 }

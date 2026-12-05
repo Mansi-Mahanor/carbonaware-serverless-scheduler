@@ -2,21 +2,121 @@ from database import get_db_connection
 
 
 VALID_TRANSITIONS = {
-    "Pending": {"Pending", "Scheduled", "Running", "Failed", "Not Scheduled"},
-    "Scheduled": {"Scheduled", "Running", "Failed", "Completed", "Not Scheduled"},
+    "Submitted": {"Submitted", "Scheduled", "Waiting", "Running", "Failed", "Cancelled", "Not Scheduled", "Completed"},
+    "Pending": {"Pending", "Submitted", "Scheduled", "Waiting", "Running", "Failed", "Cancelled", "Not Scheduled", "Completed"},
+    "Scheduled": {"Scheduled", "Waiting", "Running", "Failed", "Completed", "Cancelled", "Not Scheduled"},
+    "Waiting": {"Waiting", "Running", "Cancelled", "Failed", "Completed"},
     "Running": {"Running", "Completed", "Failed"},
     "Completed": {"Completed"},
-    "Failed": {"Failed", "Pending", "Scheduled"},
+    "Failed": {"Failed", "Pending", "Scheduled", "Waiting"},
+    "Cancelled": {"Cancelled"},
     "Not Scheduled": {"Not Scheduled", "Scheduled", "Pending"},
 }
+
+NON_COMPLETED_STATUSES = {
+    "Submitted",
+    "Pending",
+    "Scheduled",
+    "Waiting",
+    "Running",
+    "Not Scheduled",
+    "Cancelled",
+    "Failed",
+}
+
+
+STATUS_KEY_MAP = {key.lower(): key for key in VALID_TRANSITIONS}
+
+
+def _normalize_status(status):
+    """Normalize a status string to its canonical VALID_TRANSITIONS key."""
+    if not isinstance(status, str):
+        return status
+    cleaned = " ".join(status.strip().split()).lower()
+    return STATUS_KEY_MAP.get(cleaned, status.strip())
 
 
 def validate_status_transition(current_status, new_status):
     """
     Check if a status transition is permitted by the execution lifecycle.
+    Supports case-insensitive comparison across multi-word lifecycle states
+    such as 'Not Scheduled'.
     """
-    allowed = VALID_TRANSITIONS.get(current_status, {current_status, new_status})
-    return new_status in allowed
+    curr = _normalize_status(current_status)
+    tgt = _normalize_status(new_status)
+
+    if curr == tgt and curr in VALID_TRANSITIONS:
+        return True
+
+    allowed = VALID_TRANSITIONS.get(curr, set())
+    return tgt in allowed
+
+
+def _pick(mapping, *keys, default=None):
+    """Return the first non-None value from mapping for any of keys."""
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return default
+
+
+def _pick_update(mapping, existing, col_name, *keys):
+    """
+    For partial updates: if any alias key is explicitly present in mapping,
+    use its value (allowing explicit None); otherwise keep existing[col_name].
+    """
+    for key in keys:
+        if key in mapping:
+            return mapping[key]
+    if col_name in existing.keys():
+        return existing[col_name]
+    return None
+
+
+def _format_job_row(row):
+    """
+    Return a job dictionary with synchronized snake_case and camelCase keys.
+    """
+    if row is None:
+        return None
+
+    d = dict(row)
+
+    d["jobId"] = d.get("job_id")
+    d["estimatedRuntime"] = d.get("estimated_runtime")
+    d["actualRuntime"] = d.get("actual_runtime")
+    d["actualRuntimeSeconds"] = d.get("actual_runtime_seconds")
+
+    d["selectedTime"] = d.get("selected_time")
+    d["completionTime"] = d.get("completion_time")
+    d["selectedRegion"] = d.get("region")
+
+    d["carbonIntensity"] = d.get("carbon_intensity")
+    d["powerWatts"] = d.get("power_watts")
+    d["estimatedEnergy"] = d.get("estimated_energy")
+    d["estimatedCO2"] = d.get("estimated_co2")
+    d["co2Saved"] = d.get("co2_saved")
+
+    d["baselineCarbonIntensity"] = d.get("baseline_carbon_intensity")
+    d["baselineEnergy"] = d.get("baseline_energy")
+    d["baselineCo2"] = d.get("baseline_co2")
+    d["baselineCostUsd"] = d.get("baseline_cost_usd")
+    d["costUsd"] = d.get("cost_usd")
+    d["co2ReductionPercent"] = d.get("co2_reduction_percent")
+    d["delayMinutes"] = d.get("delay_minutes")
+
+    d["optimizationObjective"] = d.get("optimization_objective")
+    d["executionOutput"] = d.get("execution_output")
+
+    d["fileName"] = d.get("file_name")
+    d["storedFileName"] = d.get("stored_file_name")
+    d["fileSizeBytes"] = d.get("file_size_bytes")
+    d["fileType"] = d.get("file_type")
+
+    d["createdAt"] = d.get("created_at")
+    d["completedAt"] = d.get("completed_at")
+
+    return d
 
 
 def generate_job_id():
@@ -47,10 +147,22 @@ def generate_job_id():
 
 def create_job(job):
     """
-    Save a scheduled job into the database.
+    Save a scheduled job into the database without inventing zero defaults
+    for missing measurements.
     """
 
     job_id = generate_job_id()
+    status = _pick(job, "status", default="Scheduled")
+
+    # Enforce lifecycle invariant: non-completed jobs must not carry completed_at
+    if status != "Completed":
+        completed_at = None
+        actual_runtime = None
+        actual_runtime_seconds = None
+    else:
+        completed_at = _pick(job, "completedAt", "completed_at")
+        actual_runtime = _pick(job, "actualRuntime", "actual_runtime")
+        actual_runtime_seconds = _pick(job, "actualRuntimeSeconds", "actual_runtime_seconds")
 
     connection = get_db_connection()
 
@@ -61,44 +173,68 @@ def create_job(job):
             type,
             estimated_runtime,
             actual_runtime,
+            actual_runtime_seconds,
             deadline,
             selected_time,
             completion_time,
             region,
             carbon_intensity,
+            power_watts,
             estimated_energy,
             estimated_co2,
             co2_saved,
+            baseline_carbon_intensity,
+            baseline_energy,
+            baseline_co2,
+            baseline_cost_usd,
+            cost_usd,
+            co2_reduction_percent,
+            delay_minutes,
             status,
             priority,
             file_name,
+            stored_file_name,
             file_size_bytes,
             file_type,
+            optimization_objective,
+            execution_output,
             created_at,
             completed_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         job_id,
-        job.get("name", "Unnamed Job"),
-        job.get("type", "Data Processing"),
-        job.get("estimatedRuntime", job.get("estimated_runtime", 30)),
-        job.get("actualRuntime", job.get("actual_runtime")),
-        job.get("deadline", "18:00"),
-        job.get("selectedTime", job.get("selected_time", "")),
-        job.get("completionTime", job.get("completion_time")),
-        job.get("selectedRegion", job.get("region", "")),
-        job.get("carbonIntensity", job.get("carbon_intensity", 0)),
-        job.get("estimatedEnergy", job.get("estimated_energy", 0)),
-        job.get("estimatedCO2", job.get("estimated_co2", 0)),
-        job.get("co2Saved", job.get("co2_saved", 0)),
-        job.get("status", "Scheduled"),
-        job.get("priority", "Normal"),
-        job.get("fileName", job.get("file_name")),
-        job.get("fileSizeBytes", job.get("file_size_bytes")),
-        job.get("fileType", job.get("file_type")),
-        job.get("createdAt", job.get("created_at", "")),
-        job.get("completedAt", job.get("completed_at"))
+        _pick(job, "name", "job_name", default="Unnamed Job"),
+        _pick(job, "type", default="Data Processing"),
+        _pick(job, "estimatedRuntime", "estimated_runtime", default=30),
+        actual_runtime,
+        actual_runtime_seconds,
+        _pick(job, "deadline", "deadlineUtc", default="18:00"),
+        _pick(job, "selectedTime", "selected_time", default=""),
+        _pick(job, "completionTime", "completion_time"),
+        _pick(job, "selectedRegion", "region", default=""),
+        _pick(job, "carbonIntensity", "carbon_intensity"),
+        _pick(job, "powerWatts", "power_watts", default=1500.0),
+        _pick(job, "estimatedEnergy", "estimated_energy"),
+        _pick(job, "estimatedCO2", "estimated_co2"),
+        _pick(job, "co2Saved", "co2_saved"),
+        _pick(job, "baselineCarbonIntensity", "baseline_carbon_intensity"),
+        _pick(job, "baselineEnergy", "baseline_energy"),
+        _pick(job, "baselineCo2", "baseline_co2"),
+        _pick(job, "baselineCostUsd", "baseline_cost_usd"),
+        _pick(job, "costUsd", "cost_usd"),
+        _pick(job, "co2ReductionPercent", "co2_reduction_percent"),
+        _pick(job, "delayMinutes", "delay_minutes"),
+        status,
+        _pick(job, "priority", default="Normal"),
+        _pick(job, "fileName", "file_name"),
+        _pick(job, "storedFileName", "stored_file_name"),
+        _pick(job, "fileSizeBytes", "file_size_bytes"),
+        _pick(job, "fileType", "file_type"),
+        _pick(job, "optimizationObjective", "optimization_objective", default="Carbon Priority"),
+        _pick(job, "executionOutput", "execution_output"),
+        _pick(job, "createdAt", "created_at", default=""),
+        completed_at
     ))
 
     connection.commit()
@@ -122,14 +258,7 @@ def get_all_jobs():
 
     connection.close()
 
-    jobs = []
-    for row in rows:
-        d = dict(row)
-        d["fileName"] = d.get("file_name")
-        d["fileSizeBytes"] = d.get("file_size_bytes")
-        d["fileType"] = d.get("file_type")
-        jobs.append(d)
-    return jobs
+    return [_format_job_row(row) for row in rows]
 
 
 def get_job_by_id(job_id):
@@ -147,19 +276,12 @@ def get_job_by_id(job_id):
 
     connection.close()
 
-    if row is None:
-        return None
-
-    res = dict(row)
-    res["fileName"] = res.get("file_name")
-    res["fileSizeBytes"] = res.get("file_size_bytes")
-    res["fileType"] = res.get("file_type")
-    return res
+    return _format_job_row(row)
 
 
 def update_job(job_id, job):
     """
-    Update an existing job.
+    Update an existing job without overwriting preserved metrics with stale defaults.
     """
 
     connection = get_db_connection()
@@ -174,6 +296,18 @@ def update_job(job_id, job):
         connection.close()
         return None
 
+    new_status = _pick_update(job, existing, "status", "status")
+    completed_at = _pick_update(job, existing, "completed_at", "completedAt", "completed_at")
+    actual_runtime = _pick_update(job, existing, "actual_runtime", "actualRuntime", "actual_runtime")
+    actual_runtime_seconds = _pick_update(
+        job, existing, "actual_runtime_seconds", "actualRuntimeSeconds", "actual_runtime_seconds"
+    )
+
+    if new_status in ("Submitted", "Pending", "Scheduled", "Waiting"):
+        completed_at = None
+        actual_runtime = None
+        actual_runtime_seconds = None
+
     connection.execute("""
         UPDATE jobs
         SET
@@ -181,40 +315,73 @@ def update_job(job_id, job):
             type = ?,
             estimated_runtime = ?,
             actual_runtime = ?,
+            actual_runtime_seconds = ?,
             deadline = ?,
             selected_time = ?,
             completion_time = ?,
             region = ?,
             carbon_intensity = ?,
+            power_watts = ?,
             estimated_energy = ?,
             estimated_co2 = ?,
             co2_saved = ?,
+            baseline_carbon_intensity = ?,
+            baseline_energy = ?,
+            baseline_co2 = ?,
+            baseline_cost_usd = ?,
+            cost_usd = ?,
+            co2_reduction_percent = ?,
+            delay_minutes = ?,
             status = ?,
             priority = ?,
             file_name = ?,
+            stored_file_name = ?,
             file_size_bytes = ?,
             file_type = ?,
+            optimization_objective = ?,
+            execution_output = ?,
             completed_at = ?
         WHERE job_id = ?
     """, (
-        job.get("name", existing["name"]),
-        job.get("type", existing["type"]),
-        job.get("estimatedRuntime", job.get("estimated_runtime", existing["estimated_runtime"])),
-        job.get("actualRuntime", job.get("actual_runtime", existing["actual_runtime"])),
-        job.get("deadline", existing["deadline"]),
-        job.get("selectedTime", job.get("selected_time", existing["selected_time"])),
-        job.get("completionTime", job.get("completion_time", existing["completion_time"])),
-        job.get("selectedRegion", job.get("region", existing["region"])),
-        job.get("carbonIntensity", job.get("carbon_intensity", existing["carbon_intensity"])),
-        job.get("estimatedEnergy", job.get("estimated_energy", existing["estimated_energy"])),
-        job.get("estimatedCO2", job.get("estimated_co2", existing["estimated_co2"])),
-        job.get("co2Saved", job.get("co2_saved", existing["co2_saved"])),
-        job.get("status", existing["status"]),
-        job.get("priority", existing["priority"]),
-        job.get("fileName", job.get("file_name", existing["file_name"] if "file_name" in existing.keys() else None)),
-        job.get("fileSizeBytes", job.get("file_size_bytes", existing["file_size_bytes"] if "file_size_bytes" in existing.keys() else None)),
-        job.get("fileType", job.get("file_type", existing["file_type"] if "file_type" in existing.keys() else None)),
-        job.get("completedAt", job.get("completed_at", existing["completed_at"])),
+        _pick_update(job, existing, "name", "name", "job_name"),
+        _pick_update(job, existing, "type", "type"),
+        _pick_update(job, existing, "estimated_runtime", "estimatedRuntime", "estimated_runtime"),
+        actual_runtime,
+        actual_runtime_seconds,
+        _pick_update(job, existing, "deadline", "deadline", "deadlineUtc"),
+        _pick_update(job, existing, "selected_time", "selectedTime", "selected_time"),
+        _pick_update(job, existing, "completion_time", "completionTime", "completion_time"),
+        _pick_update(job, existing, "region", "selectedRegion", "region"),
+        _pick_update(job, existing, "carbon_intensity", "carbonIntensity", "carbon_intensity"),
+        _pick_update(job, existing, "power_watts", "powerWatts", "power_watts"),
+        _pick_update(job, existing, "estimated_energy", "estimatedEnergy", "estimated_energy"),
+        _pick_update(job, existing, "estimated_co2", "estimatedCO2", "estimated_co2"),
+        _pick_update(job, existing, "co2_saved", "co2Saved", "co2_saved"),
+        _pick_update(
+            job, existing, "baseline_carbon_intensity",
+            "baselineCarbonIntensity", "baseline_carbon_intensity"
+        ),
+        _pick_update(job, existing, "baseline_energy", "baselineEnergy", "baseline_energy"),
+        _pick_update(job, existing, "baseline_co2", "baselineCo2", "baseline_co2"),
+        _pick_update(job, existing, "baseline_cost_usd", "baselineCostUsd", "baseline_cost_usd"),
+        _pick_update(job, existing, "cost_usd", "costUsd", "cost_usd"),
+        _pick_update(
+            job, existing, "co2_reduction_percent",
+            "co2ReductionPercent", "co2_reduction_percent"
+        ),
+        _pick_update(job, existing, "delay_minutes", "delayMinutes", "delay_minutes"),
+        new_status,
+        _pick_update(job, existing, "priority", "priority"),
+        _pick_update(job, existing, "file_name", "fileName", "file_name"),
+        _pick_update(job, existing, "stored_file_name", "storedFileName", "stored_file_name"),
+        _pick_update(job, existing, "file_size_bytes", "fileSizeBytes", "file_size_bytes"),
+        _pick_update(job, existing, "file_type", "fileType", "file_type"),
+        _pick_update(
+            job, existing, "optimization_objective",
+            "optimizationObjective", "optimization_objective"
+        ),
+        _pick_update(job, existing, "execution_output", "executionOutput", "execution_output"),
+        completed_at,
         job_id
     ))
 
@@ -222,6 +389,18 @@ def update_job(job_id, job):
     connection.close()
 
     return get_job_by_id(job_id)
+
+
+def cancel_job(job_id):
+    """
+    Cancel a pending, scheduled, or waiting job.
+    """
+    job = get_job_by_id(job_id)
+    if not job:
+        return None
+    if job.get("status") in ("Completed", "Cancelled"):
+        return job
+    return update_job(job_id, {"status": "Cancelled"})
 
 
 def delete_job(job_id):

@@ -1,0 +1,20 @@
+{
+  "workload_type": "Data Processing",
+  "records_processed": 1000,
+  "category_distribution": {
+    "Storage": 200,
+    "Network": 200,
+    "Database": 200,
+    "AI": 200,
+    "Compute": 200
+  },
+  "statistics": {
+    "sum": 77925.0,
+    "mean": 77.92,
+    "std_dev": 44.08,
+    "min": 10.15,
+    "max": 159.95
+  },
+  "execution_duration_seconds": 0.0045,
+  "status": "Success"
+}

@@ -34,7 +34,7 @@ export default function Dashboard({
   const totalJobs = jobs.length;
 
   const scheduledOrPending = jobs.filter((job) =>
-    ['Scheduled', 'Pending', 'Running'].includes(job.status)
+    ['Submitted', 'Scheduled', 'Pending', 'Waiting', 'Running'].includes(job.status)
   ).length;
 
   const completedJobs = jobs.filter(
@@ -42,12 +42,35 @@ export default function Dashboard({
   ).length;
 
   const totalCo2Saved = jobs
-    .reduce(
-      (total, job) =>
-        total + Number(job.co2Saved ?? job.co2_saved ?? 0),
-      0
-    )
+    .reduce((total, job) => {
+      const saved = job.co2Saved ?? job.co2_saved;
+      const baseCo2 = job.baselineCo2 ?? job.baseline_co2;
+      const baseCi = job.baselineCarbonIntensity ?? job.baseline_carbon_intensity;
+      if (saved === null || saved === undefined) return total;
+      if (baseCo2 !== null && baseCo2 !== undefined && Number(baseCo2) <= 0 && baseCi !== null && baseCi !== undefined) {
+        return total;
+      }
+      const val = Number(saved);
+      return Number.isFinite(val) && val > 0 ? total + val : total;
+    }, 0)
     .toFixed(1);
+
+  const validReductionJobs = jobs.filter((j) => {
+    const pct = j.co2ReductionPercent ?? j.co2_reduction_percent;
+    const baseCo2 = j.baselineCo2 ?? j.baseline_co2;
+    return pct !== null && pct !== undefined && baseCo2 !== null && baseCo2 !== undefined && Number(baseCo2) > 0;
+  });
+  const avgReductionPct = validReductionJobs.length > 0
+    ? `${(validReductionJobs.reduce((sum, j) => sum + Number(j.co2ReductionPercent ?? j.co2_reduction_percent ?? 0), 0) / validReductionJobs.length).toFixed(1)}%`
+    : 'N/A';
+
+  const validDelayJobs = jobs.filter((j) => {
+    const d = j.delayMinutes ?? j.delay_minutes;
+    return d !== null && d !== undefined && Number.isFinite(Number(d));
+  });
+  const avgDelayText = validDelayJobs.length > 0
+    ? `${(validDelayJobs.reduce((sum, j) => sum + Number(j.delayMinutes ?? j.delay_minutes), 0) / validDelayJobs.length).toFixed(1)} min`
+    : 'N/A';
 
   // ==========================================
   // LIVE WATTTIME FORECAST
@@ -274,6 +297,31 @@ export default function Dashboard({
           subtext="Scheduler estimates"
           color="emerald"
         />
+      </div>
+
+      {/* SYSTEM ANALYTICS HIGHLIGHTS (MODULE 13) */}
+      <div className="card" style={{ marginBottom: 24, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+        <div className="card-body" style={{ display: 'flex', justifyContent: 'space-around', alignItems: 'center', flexWrap: 'wrap', gap: 16, padding: '16px 20px' }}>
+          <div style={{ textAlign: 'center' }}>
+            <span style={{ fontSize: 12, color: '#64748b', display: 'block' }}>Avg. Emission Reduction</span>
+            <strong style={{ fontSize: 18, color: '#10b981' }}>{avgReductionPct}</strong>
+          </div>
+          <div style={{ width: 1, height: 32, background: '#e2e8f0' }} />
+          <div style={{ textAlign: 'center' }}>
+            <span style={{ fontSize: 12, color: '#64748b', display: 'block' }}>Avg. Scheduling Deferral</span>
+            <strong style={{ fontSize: 18, color: '#3b82f6' }}>{avgDelayText}</strong>
+          </div>
+          <div style={{ width: 1, height: 32, background: '#e2e8f0' }} />
+          <div style={{ textAlign: 'center' }}>
+            <span style={{ fontSize: 12, color: '#64748b', display: 'block' }}>Multi-Region Coverage</span>
+            <strong style={{ fontSize: 18, color: '#8b5cf6' }}>4 Regions</strong>
+          </div>
+          <div style={{ width: 1, height: 32, background: '#e2e8f0' }} />
+          <div style={{ textAlign: 'center' }}>
+            <span style={{ fontSize: 12, color: '#64748b', display: 'block' }}>Optimization Objectives</span>
+            <strong style={{ fontSize: 18, color: '#059669' }}>Carbon · Cost · Balanced</strong>
+          </div>
+        </div>
       </div>
 
       {/* RECENT JOBS */}

@@ -18,9 +18,11 @@ export default function Jobs({
   const statusOptions = [
     'All',
     'Scheduled',
+    'Waiting',
     'Running',
     'Completed',
     'Pending',
+    'Cancelled',
     'Failed'
   ];
 

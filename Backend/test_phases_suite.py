@@ -81,28 +81,31 @@ class TestPhasesSuite(unittest.TestCase):
         print("PASS: Workload file metadata persisted and retrieved successfully.")
 
     def test_job_execution_simulation_endpoint(self):
-        """Phase 6: Test POST /api/jobs/<job_id>/execute endpoint."""
+        """Phase 6: Test POST /api/jobs/<job_id>/execute endpoint for a due job."""
+        due_time = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
         test_job = {
             "name": "Simulation Test Job",
             "type": "Data Processing",
             "estimatedRuntime": 15,
             "deadline": "22:00",
+            "selectedTime": due_time,
             "status": "Scheduled",
             "carbonIntensity": 90.0,
         }
         created = job_service.create_job(test_job)
         job_id = created["job_id"]
 
-        # Trigger execution simulation
+        # Trigger execution once scheduled time is reached
         response = self.client.post(f"/api/jobs/{job_id}/execute")
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertTrue(data["success"])
         self.assertEqual(data["data"]["status"], "Completed")
-        self.assertEqual(data["data"]["actual_runtime"], 15)
+        self.assertGreater(data["data"]["actual_runtime"], 0)
+        self.assertGreater(data["data"]["actual_runtime_seconds"], 0)
         self.assertIsNotNone(data["data"]["completed_at"])
-        self.assertEqual(data.get("executionMode"), "Simulated Demonstration")
-        print("PASS: Execution simulation endpoint transitions status to Completed with simulated runtime.")
+        self.assertIn("Demonstration", data.get("executionMode", ""))
+        print("PASS: Execution endpoint transitions due job to Completed with real measured runtime.")
 
     @patch("routes.schedule_routes.get_live_forecast")
     def test_schedule_live_with_file_upload(self, mock_forecast):

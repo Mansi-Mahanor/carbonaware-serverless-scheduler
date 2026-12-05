@@ -1,0 +1,17 @@
+{
+  "workload_type": "Machine Learning Training",
+  "model_architecture": "Multivariate Linear Regression",
+  "training_samples": 200,
+  "epochs_completed": 50,
+  "initial_loss": 4599.6979,
+  "final_loss": 635.8364,
+  "loss_reduction_pct": 86.18,
+  "r2_score": -0.2606,
+  "learned_weights": {
+    "w1_runtime": 13.5208,
+    "w2_memory": 3.5576,
+    "bias": 40.7887
+  },
+  "execution_duration_seconds": 0.0063,
+  "status": "Success"
+}

@@ -1,0 +1,16 @@
+{
+  "workload_type": "File Processing & Compression",
+  "processed_file": "generated_workload_payload.txt",
+  "original_size_bytes": 81000,
+  "compressed_size_bytes": 2827,
+  "compression_savings_pct": 96.51,
+  "line_count": 1000,
+  "word_count": 9000,
+  "checksums": {
+    "sha256": "b53fcc695f4b9bc0243488db89e6730f8fb4031f0e4dadfdb346a1ebdfa2df53",
+    "md5": "9f1aa101d9e400f0bb630c73355c4cae"
+  },
+  "archive_location": "C:\\Users\\Mansi\\Carbon-Aware-Scheduler\\Backend\\data\\outputs\\generated_workload_payload.txt.gz",
+  "execution_duration_seconds": 0.0028,
+  "status": "Success"
+}

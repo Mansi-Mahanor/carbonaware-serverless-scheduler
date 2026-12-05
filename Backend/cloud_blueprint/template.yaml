@@ -1,0 +1,201 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Carbon-Aware Serverless Workload Scheduler (Module 14)
+  Production AWS Cloud Architecture Blueprint:
+  API Gateway -> AWS Lambda -> DynamoDB & Step Functions -> CloudWatch
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: python3.11
+    Environment:
+      Variables:
+        JOBS_TABLE: !Ref JobsDynamoDBTable
+        CARBON_CACHE_TABLE: !Ref CarbonForecastCacheTable
+        STATE_MACHINE_ARN: !Ref WorkloadExecutionStateMachine
+
+Resources:
+  # ==========================================
+  # 1. API GATEWAY HTTP API
+  # ==========================================
+  CarbonAwareHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+
+  # ==========================================
+  # 2. DYNAMODB TABLES
+  # ==========================================
+  JobsDynamoDBTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: CarbonAwareWorkloadJobs
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: StatusIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  CarbonForecastCacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: CarbonForecastCache
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: region
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: region
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # ==========================================
+  # 3. LAMBDA FUNCTIONS
+  # ==========================================
+
+  # Schedule Workload Lambda
+  ScheduleWorkloadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.schedule_handler
+      CodeUri: .
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsDynamoDBTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref CarbonForecastCacheTable
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt WorkloadExecutionStateMachine.Name
+      Events:
+        ScheduleApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/schedule-live
+            Method: POST
+
+  # Execute Workload Lambda
+  ExecuteWorkloadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.execute_handler
+      CodeUri: .
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsDynamoDBTable
+      Events:
+        ExecuteApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/jobs/{id}/execute
+            Method: POST
+
+  # Periodic Carbon Sync Lambda (EventBridge trigger)
+  CarbonSyncFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.carbon_sync_handler
+      CodeUri: .
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CarbonForecastCacheTable
+      Events:
+        FiveMinuteCron:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+            Name: WattTimeForecastSyncRule
+            Description: Sync WattTime 5-minute MOER forecasts to DynamoDB cache
+
+  # Analytics Lambda
+  AnalyticsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.analytics_handler
+      CodeUri: .
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref JobsDynamoDBTable
+      Events:
+        AnalyticsApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/analytics
+            Method: GET
+
+  # ==========================================
+  # 4. STEP FUNCTIONS WORKLOAD STATE MACHINE
+  # ==========================================
+  WorkloadExecutionStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Definition:
+        Comment: Wait until scheduled optimal slot then execute serverless workload
+        StartAt: WaitForOptimalSlot
+        States:
+          WaitForOptimalSlot:
+            Type: Wait
+            TimestampPath: $.selectedTimeUtc
+            Next: MarkRunning
+          MarkRunning:
+            Type: Task
+            Resource: !GetAtt ExecuteWorkloadFunction.Arn
+            Parameters:
+              job_id.$: $.jobId
+              action: START
+            Next: ExecuteWorkload
+          ExecuteWorkload:
+            Type: Task
+            Resource: !GetAtt ExecuteWorkloadFunction.Arn
+            Parameters:
+              job_id.$: $.jobId
+              action: RUN
+            Next: MarkCompleted
+          MarkCompleted:
+            Type: Pass
+            Result: WorkloadCompletedSuccessfully
+            End: true
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ExecuteWorkloadFunction
+
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API Gateway Endpoint URL
+    Value: !Sub "https://${CarbonAwareHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  JobsTableArn:
+    Description: DynamoDB Jobs Table ARN
+    Value: !GetAtt JobsDynamoDBTable.Arn
+  StateMachineArn:
+    Description: Workload Execution State Machine ARN
+    Value: !Ref WorkloadExecutionStateMachine

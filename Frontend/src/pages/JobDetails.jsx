@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import StatusBadge from '../components/StatusBadge';
-import { getJob, executeJob } from '../utils/api';
+import { getJob, executeJob, cancelJob } from '../utils/api';
 
 import {
   ArrowLeft,
@@ -15,6 +15,10 @@ import {
   Play,
   FileText,
   Info,
+  XCircle,
+  DollarSign,
+  TrendingDown,
+  Cpu,
 } from 'lucide-react';
 
 export default function JobDetails({ jobs = [], onUpdateJob = null }) {
@@ -49,6 +53,23 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
     } catch (err) {
       console.error('Execution simulation error:', err);
       setExecutionMessage(err.message || 'Execution failed.');
+    } finally {
+      setIsExecuting(false);
+    }
+  };
+
+  const handleCancelJob = async () => {
+    if (!job?.id) return;
+    try {
+      setIsExecuting(true);
+      const res = await cancelJob(job.id);
+      if (res) {
+        setJob(res);
+        if (onUpdateJob) onUpdateJob(res);
+        setExecutionMessage('Workload has been cancelled.');
+      }
+    } catch (err) {
+      setExecutionMessage(err.message || 'Failed to cancel workload.');
     } finally {
       setIsExecuting(false);
     }
@@ -216,10 +237,12 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
     switch (status) {
 
+      case 'Submitted':
       case 'Pending':
         return 1;
 
       case 'Scheduled':
+      case 'Waiting':
         return 3;
 
       case 'Running':
@@ -229,6 +252,7 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
         return 6;
 
       case 'Failed':
+      case 'Cancelled':
         return 2;
 
       default:
@@ -238,6 +262,11 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
   };
 
+  const isFutureScheduled = (() => {
+    if (!job?.selectedTime) return false;
+    const t = new Date(job.selectedTime).getTime();
+    return Number.isFinite(t) && t > Date.now();
+  })();
 
   const activeStepIdx = getActiveStepIndex(job.status);
 
@@ -282,33 +311,55 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 260 }}>
             <Info size={20} className="text-muted" style={{ flexShrink: 0 }} />
             <span style={{ fontSize: 13, color: '#475569' }}>
-              <strong>Demonstration Mode:</strong> Workload execution simulates completion, records actual runtime, and registers carbon savings without calling external cloud provider APIs.
+              <strong>Demonstration Mode:</strong> Local controlled Python execution (not real cloud hardware).
+              {isFutureScheduled && ['Scheduled', 'Waiting', 'Pending'].includes(job.status)
+                ? ` Waiting for scheduled window (${new Date(job.selectedTime).toLocaleString()}). Execution is blocked until scheduled time is reached.`
+                : ' Wall-clock execution runtime is measured separately from the simulated workload window.'}
             </span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {['Scheduled', 'Pending'].includes(job.status) && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={handleSimulateExecution}
-                disabled={isExecuting}
-                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-              >
-                <Play size={15} />
-                <span>{isExecuting ? 'Simulating...' : 'Simulate Cloud Execution'}</span>
-              </button>
+            {['Scheduled', 'Pending', 'Waiting'].includes(job.status) && (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleSimulateExecution}
+                  disabled={isExecuting || isFutureScheduled}
+                  title={isFutureScheduled ? 'Workload cannot execute before its scheduled time' : 'Execute due workload now'}
+                  style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                >
+                  <Play size={15} />
+                  <span>
+                    {isExecuting
+                      ? 'Executing...'
+                      : isFutureScheduled
+                        ? 'Waiting for Scheduled Time'
+                        : 'Run Controlled Workload'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm text-danger"
+                  onClick={handleCancelJob}
+                  disabled={isExecuting}
+                  style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                >
+                  <XCircle size={15} />
+                  <span>Cancel</span>
+                </button>
+              </div>
             )}
 
             {job.status === 'Completed' && (
               <span className="badge-carbon status-low" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <CheckCircle2 size={13} /> Completed (Simulation)
+                <CheckCircle2 size={13} /> Completed (Demonstration)
               </span>
             )}
           </div>
         </div>
         {executionMessage && (
-          <div style={{ padding: '0 18px 12px', fontSize: 13, color: executionMessage.includes('failed') ? '#dc2626' : '#10b981' }}>
+          <div style={{ padding: '0 18px 12px', fontSize: 13, color: executionMessage.toLowerCase().includes('fail') || executionMessage.toLowerCase().includes('cannot') ? '#dc2626' : '#10b981' }}>
             {executionMessage}
           </div>
         )}
@@ -368,14 +419,16 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
                 <span className="prop-label">
                   <Clock size={16} />
-                  Actual Runtime
+                  Actual Wall-Clock Runtime
                 </span>
 
                 <span className="prop-value">
 
-                  {job.actualRuntime
-                    ? `${job.actualRuntime} minutes`
-                    : 'N/A (Pending)'}
+                  {job.actualRuntime != null
+                    ? (job.actualRuntimeSeconds != null
+                        ? `${job.actualRuntimeSeconds}s (${Number(job.actualRuntime).toFixed(4)} min)`
+                        : `${job.actualRuntime} minutes`)
+                    : 'N/A (Pending scheduled window)'}
 
                 </span>
 
@@ -543,9 +596,11 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
                 <span className="prop-value text-green-accent font-bold">
 
-                  {job.co2Saved
-                    ? `${job.co2Saved} gCO₂`
-                    : '0 gCO₂'}
+                  {job.baselineCo2 != null && Number(job.baselineCo2) === 0 && job.baselineCarbonIntensity != null
+                    ? '0.00 gCO₂'
+                    : job.co2Saved != null
+                      ? `${Number(job.co2Saved).toFixed(2)} gCO₂`
+                      : 'Unavailable'}
 
                 </span>
 
@@ -558,6 +613,101 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
         </div>
 
+
+
+        {/* ====================================
+            BASELINE COMPARISON (MODULE 9 & 10)
+        ==================================== */}
+        <div className="card" style={{ gridColumn: '1 / -1', marginBottom: 20 }}>
+          <div className="card-header">
+            <div className="card-title-group">
+              <TrendingDown size={20} className="text-green-accent" />
+              <h2 className="card-title">Scientific Baseline Comparison</h2>
+            </div>
+            <span className="card-subtitle-badge">
+              Optimization Objective: <strong>{job.optimizationObjective || 'Carbon Priority'}</strong>
+            </span>
+          </div>
+          <div className="card-body">
+            <div className="details-props-grid">
+              <div className="prop-item">
+                <span className="prop-label"><Leaf size={16} /> Baseline CO₂ (Earliest Slot)</span>
+                <span className="prop-value">
+                  {job.baselineCo2 != null ? `${Number(job.baselineCo2).toFixed(2)} gCO₂` : 'Unavailable'}
+                </span>
+              </div>
+              <div className="prop-item">
+                <span className="prop-label"><Leaf size={16} /> Scheduled CO₂</span>
+                <span className="prop-value text-green-accent font-bold">
+                  {job.estimatedCO2 != null ? `${Number(job.estimatedCO2).toFixed(2)} gCO₂` : 'Unavailable'}
+                </span>
+              </div>
+              <div className="prop-item">
+                <span className="prop-label"><TrendingDown size={16} /> CO₂ Reduction</span>
+                <span className="prop-value text-green-accent font-bold">
+                  {job.baselineCo2 != null && Number(job.baselineCo2) === 0
+                    ? '0.0%'
+                    : job.co2ReductionPercent != null
+                      ? `${Number(job.co2ReductionPercent).toFixed(1)}%`
+                      : job.baselineCo2 != null && Number(job.baselineCo2) > 0 && job.co2Saved != null
+                        ? `${((Number(job.co2Saved) / Number(job.baselineCo2)) * 100).toFixed(1)}%`
+                        : 'Unavailable'}
+                </span>
+              </div>
+              <div className="prop-item">
+                <span className="prop-label"><Clock size={16} /> Scheduling Deferral</span>
+                <span className="prop-value">
+                  {job.delayMinutes != null ? `${job.delayMinutes} min` : 'Unavailable'}
+                </span>
+              </div>
+              <div className="prop-item">
+                <span className="prop-label"><DollarSign size={16} /> Serverless Cost</span>
+                <span className="prop-value">
+                  {job.costUsd != null ? `$${Number(job.costUsd).toFixed(5)} USD` : 'Unavailable'}
+                </span>
+              </div>
+              <div className="prop-item">
+                <span className="prop-label"><DollarSign size={16} /> Cost Savings</span>
+                <span className="prop-value text-green-accent">
+                  {job.baselineCostUsd != null && job.costUsd != null
+                    ? `$${Math.max(0, Number(job.baselineCostUsd) - Number(job.costUsd)).toFixed(5)} USD`
+                    : 'Unavailable'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ====================================
+            CONTROLLED WORKLOAD EXECUTION OUTPUT (MODULE 7)
+        ==================================== */}
+        {(job.executionOutput || job.execution_output) && (
+          <div className="card" style={{ gridColumn: '1 / -1', marginBottom: 20 }}>
+            <div className="card-header">
+              <div className="card-title-group">
+                <Cpu size={20} className="text-green-accent" />
+                <h2 className="card-title">Controlled Workload Execution Output</h2>
+              </div>
+              <span className="badge-carbon status-low">Status: Verified Execution</span>
+            </div>
+            <div className="card-body">
+              <pre style={{
+                background: '#0f172a',
+                color: '#38bdf8',
+                padding: '16px',
+                borderRadius: '8px',
+                fontSize: '12px',
+                fontFamily: 'monospace',
+                overflowX: 'auto',
+                maxHeight: '260px'
+              }}>
+                {typeof (job.executionOutput || job.execution_output) === 'string'
+                  ? JSON.stringify(JSON.parse(job.executionOutput || job.execution_output), null, 2)
+                  : JSON.stringify(job.executionOutput || job.execution_output, null, 2)}
+              </pre>
+            </div>
+          </div>
+        )}
 
         {/* ====================================
             EXECUTION TIMELINE

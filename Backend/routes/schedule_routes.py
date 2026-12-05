@@ -1,5 +1,6 @@
 import json
 import os
+import uuid
 from pathlib import Path
 from werkzeug.utils import secure_filename
 from services.live_scheduler import schedule_live_workload
@@ -183,10 +184,19 @@ def schedule():
                 job.get("preferredRegion", "")
             ),
 
-            "carbonIntensity": result.get("carbonIntensity", 0),
-            "estimatedEnergy": result.get("estimatedEnergy", 0),
-            "estimatedCO2": result.get("estimatedCO2", 0),
-            "co2Saved": result.get("co2Saved", 0),
+            "carbonIntensity": result.get("carbonIntensity"),
+            "powerWatts": result.get("powerWatts", 1500.0),
+            "estimatedEnergy": result.get("estimatedEnergy"),
+            "estimatedCO2": result.get("estimatedCO2"),
+            "baselineCarbonIntensity": result.get("baselineCarbonIntensity"),
+            "baselineEnergy": result.get("baselineEnergy"),
+            "baselineCo2": result.get("baselineCO2"),
+            "co2Saved": result.get("co2Saved"),
+            "co2ReductionPercent": result.get("co2ReductionPercent"),
+            "delayMinutes": result.get("delayMinutes"),
+            "costUsd": result.get("costUsd"),
+            "baselineCostUsd": result.get("baselineCostUsd"),
+            "optimizationObjective": job.get("optimizationObjective", "Carbon Priority"),
 
             "status": result.get("status", "Scheduled"),
             "priority": job.get("priority", "Normal"),
@@ -197,6 +207,7 @@ def schedule():
             ),
 
             "actualRuntime": None,
+            "actualRuntimeSeconds": None,
             "completedAt": None
         }
 
@@ -223,6 +234,7 @@ def schedule_live():
         uploaded_file = None
         file_metadata = {
             "file_name": None,
+            "stored_file_name": None,
             "file_size_bytes": None,
             "file_type": None
         }
@@ -276,10 +288,12 @@ def schedule_live():
 
             upload_dir = Path(__file__).resolve().parent.parent / "data" / "uploads"
             upload_dir.mkdir(parents=True, exist_ok=True)
-            saved_filename = f"{int(datetime.now().timestamp())}_{safe_name}"
+            unique_token = uuid.uuid4().hex[:8]
+            saved_filename = f"{int(datetime.now(timezone.utc).timestamp())}_{unique_token}_{safe_name}"
             uploaded_file.save(upload_dir / saved_filename)
 
             file_metadata["file_name"] = raw_filename
+            file_metadata["stored_file_name"] = saved_filename
             file_metadata["file_size_bytes"] = actual_size_bytes
             file_metadata["file_type"] = uploaded_file.content_type or "application/octet-stream"
 
@@ -359,19 +373,28 @@ def schedule_live():
             "type": job.get("type", "Data Processing"),
             "estimatedRuntime": result["estimatedRuntime"],
             "actualRuntime": None,
+            "actualRuntimeSeconds": None,
             "deadline": result["deadlineUtc"],
             "selectedTime": result["selectedTimeUtc"],
             "completionTime": result["completionTimeUtc"],
             "selectedRegion": result["region"],
-            "carbonIntensity": result[
-                "averageCarbonIntensityGramsPerKWh"
-            ],
+            "carbonIntensity": result["averageCarbonIntensityGramsPerKWh"],
+            "powerWatts": result.get("powerWatts", 1500.0),
             "estimatedEnergy": result["estimatedEnergyKWh"],
             "estimatedCO2": result["estimatedCO2Grams"],
+            "baselineCarbonIntensity": result.get("baselineCarbonIntensityGramsPerKWh"),
+            "baselineEnergy": result.get("baselineEnergyKWh"),
+            "baselineCo2": result.get("baselineCO2Grams"),
             "co2Saved": result["co2SavedGramsVsEarliest"],
+            "co2ReductionPercent": result.get("co2ReductionPercent"),
+            "delayMinutes": result.get("delayMinutes"),
+            "costUsd": result.get("costUsd"),
+            "baselineCostUsd": result.get("baselineCostUsd"),
+            "optimizationObjective": job.get("optimizationObjective", "Carbon Priority"),
             "status": "Scheduled",
             "priority": job.get("priority", "Normal"),
             "file_name": file_metadata["file_name"],
+            "stored_file_name": file_metadata["stored_file_name"],
             "file_size_bytes": file_metadata["file_size_bytes"],
             "file_type": file_metadata["file_type"],
             "createdAt": now,

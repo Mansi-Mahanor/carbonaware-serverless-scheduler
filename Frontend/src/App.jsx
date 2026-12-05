@@ -54,6 +54,14 @@ const getLatestForecastPoint = (forecastData, intervalSeconds = 300) => {
         point?.carbonIntensity ??
         point?.carbonIntensityGramsPerKWh ??
         point?.value;
+      if (
+        rawIntensity === null ||
+        rawIntensity === undefined ||
+        rawIntensity === '' ||
+        typeof rawIntensity === 'boolean'
+      ) {
+        return null;
+      }
       const intensity = Number(rawIntensity);
       if (!time || !Number.isFinite(intensity) || intensity < 0) {
         return null;
@@ -100,6 +108,14 @@ const getLatestForecastPoint = (forecastData, intervalSeconds = 300) => {
 // NORMALIZE BACKEND JOB DATA
 // --------------------------------------------------
 
+const toFiniteOrNull = (value) => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return null;
+  }
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
+};
+
 const normalizeJob = (job = {}) => ({
   ...job,
 
@@ -115,10 +131,8 @@ const normalizeJob = (job = {}) => ({
     job.estimated_runtime ??
     0,
 
-  actualRuntime:
-    job.actualRuntime ??
-    job.actual_runtime ??
-    null,
+  actualRuntime: toFiniteOrNull(job.actualRuntime ?? job.actual_runtime),
+  actualRuntimeSeconds: toFiniteOrNull(job.actualRuntimeSeconds ?? job.actual_runtime_seconds),
 
   deadline: job.deadline ?? '',
 
@@ -144,29 +158,23 @@ const normalizeJob = (job = {}) => ({
     job.region ??
     '',
 
-  carbonIntensity: Number(
-    job.carbonIntensity ??
-    job.carbon_intensity ??
-    0
-  ),
+  carbonIntensity: toFiniteOrNull(job.carbonIntensity ?? job.carbon_intensity),
+  powerWatts: toFiniteOrNull(job.powerWatts ?? job.power_watts),
+  estimatedEnergy: toFiniteOrNull(job.estimatedEnergy ?? job.estimated_energy),
+  estimatedCO2: toFiniteOrNull(job.estimatedCO2 ?? job.estimated_co2),
+  co2Saved: toFiniteOrNull(job.co2Saved ?? job.co2_saved),
 
-  estimatedEnergy: Number(
-    job.estimatedEnergy ??
-    job.estimated_energy ??
-    0
+  baselineCarbonIntensity: toFiniteOrNull(
+    job.baselineCarbonIntensity ?? job.baseline_carbon_intensity
   ),
-
-  estimatedCO2: Number(
-    job.estimatedCO2 ??
-    job.estimated_co2 ??
-    0
+  baselineEnergy: toFiniteOrNull(job.baselineEnergy ?? job.baseline_energy),
+  baselineCo2: toFiniteOrNull(job.baselineCo2 ?? job.baseline_co2),
+  baselineCostUsd: toFiniteOrNull(job.baselineCostUsd ?? job.baseline_cost_usd),
+  costUsd: toFiniteOrNull(job.costUsd ?? job.cost_usd),
+  co2ReductionPercent: toFiniteOrNull(
+    job.co2ReductionPercent ?? job.co2_reduction_percent
   ),
-
-  co2Saved: Number(
-    job.co2Saved ??
-    job.co2_saved ??
-    0
-  ),
+  delayMinutes: toFiniteOrNull(job.delayMinutes ?? job.delay_minutes),
 
   status: job.status ?? 'Scheduled',
   priority: job.priority ?? 'Normal',
@@ -265,6 +273,14 @@ export default function App() {
             point?.carbonIntensity ??
             point?.carbonIntensityGramsPerKWh ??
             point?.value;
+          if (
+            rawIntensity === null ||
+            rawIntensity === undefined ||
+            rawIntensity === '' ||
+            typeof rawIntensity === 'boolean'
+          ) {
+            return null;
+          }
           const intensity = Number(rawIntensity);
           if (!time || !Number.isFinite(intensity) || intensity < 0) {
             return null;

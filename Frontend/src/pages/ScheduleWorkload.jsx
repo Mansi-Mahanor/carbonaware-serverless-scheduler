@@ -50,6 +50,7 @@ export default function ScheduleWorkload({
     preferredRegion: WATTTIME_REGION,
     allowRegionChange: false,
     carbonAware: true,
+    optimizationObjective: 'Carbon Priority',
   });
 
   const [attachedFile, setAttachedFile] = useState(null);
@@ -139,6 +140,7 @@ export default function ScheduleWorkload({
         preferredRegion: WATTTIME_REGION,
         carbonAware: formData.carbonAware,
         priority: formData.priority,
+        optimizationObjective: formData.optimizationObjective,
         horizonHours: 24,
       };
 
@@ -173,12 +175,19 @@ export default function ScheduleWorkload({
           result.region ||
           WATTTIME_REGION,
 
-        carbonIntensity: Number(
-          result.averageCarbonIntensityGramsPerKWh
-        ),
+        carbonIntensity:
+          result.averageCarbonIntensityGramsPerKWh != null
+            ? Number(result.averageCarbonIntensityGramsPerKWh)
+            : null,
 
         estimatedCO2:
           result.estimatedCO2Grams ?? null,
+
+        co2Saved:
+          result.co2SavedGramsVsEarliest ?? null,
+
+        co2ReductionPercent:
+          result.co2ReductionPercent ?? null,
 
         estimatedRuntime:
           result.estimatedRuntime ??
@@ -320,6 +329,23 @@ export default function ScheduleWorkload({
                       {priority}
                     </option>
                   ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">
+                  Optimization Objective (Module 12)
+                </label>
+
+                <select
+                  name="optimizationObjective"
+                  value={formData.optimizationObjective}
+                  onChange={handleChange}
+                  className="form-select"
+                >
+                  <option value="Carbon Priority">Carbon Priority (70% carbon, 15% cost, 15% delay)</option>
+                  <option value="Cost Priority">Cost Priority (70% cost, 15% carbon, 15% delay)</option>
+                  <option value="Balanced">Balanced (40% carbon, 40% cost, 20% delay)</option>
                 </select>
               </div>
 

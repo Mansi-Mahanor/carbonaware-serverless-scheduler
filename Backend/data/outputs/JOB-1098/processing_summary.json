@@ -1,0 +1,16 @@
+{
+  "workload_type": "Data Processing",
+  "records_processed": 1,
+  "category_distribution": {
+    "General": 1
+  },
+  "statistics": {
+    "sum": 0.0,
+    "mean": 0.0,
+    "std_dev": 0.0,
+    "min": 0.0,
+    "max": 0.0
+  },
+  "execution_duration_seconds": 0.0022,
+  "status": "Success"
+}

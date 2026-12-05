@@ -1,6 +1,6 @@
 # Carbon-Aware Serverless Workload Scheduler
 
-A comprehensive full-stack engineering system that schedules deferrable serverless cloud workloads based on real-time marginal carbon intensity forecasts (WattTime API v3), balancing user runtime constraints, execution deadlines, and grid emission optimization.
+A comprehensive full-stack engineering system that schedules deferrable serverless cloud workloads based on real-time marginal carbon intensity forecasts (WattTime API v3), balancing user runtime constraints, execution deadlines, multi-region placement, serverless cost, and grid emission optimization.
 
 ---
 
@@ -9,56 +9,61 @@ A comprehensive full-stack engineering system that schedules deferrable serverle
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        React + Vite Frontend (SPA)                     │
-│  - Dashboard: Metrics, active 5-min forecast gauge, recent jobs        │
-│  - Schedule Workload: Workload parameters, file attachment, live slot  │
-│  - Workload Jobs: Unified list, status filters, full search            │
-│  - Job Details: File metadata card, simulation trigger, timeline       │
+│  - Dashboard: Real-time metrics, active 5-min gauge, system highlights │
+│  - Schedule Workload: Workload parameters, file upload, multi-objective│
+│  - Workload Jobs: Unified jobs state, search, status filtering         │
+│  - Job Details: Workload file card, baseline comparison, execution run │
 │  - Carbon Forecast: Recharts trajectory, dynamic Y-axis, slot table    │
+│  - Execution History: Scientific comparison (Immediate vs Scheduled)   │
 └────────────────────────────────────▲───────────────────────────────────┘
                                      │ HTTP REST (JSON / Multipart)
 ┌────────────────────────────────────▼───────────────────────────────────┐
 │                          Flask Backend (Python 3)                      │
 │  - routes/schedule_routes.py : /api/schedule-live, /api/schedule       │
-│  - routes/jobs.py            : /api/jobs, /jobs/<id>/execute, /status  │
-│  - routes/carbon.py          : /api/carbon/live-forecast               │
+│  - routes/jobs.py            : /api/jobs, /jobs/<id>/execute, /cancel  │
+│  - routes/analytics.py       : /api/analytics, /carbon/history, /regions│
 │  - services/watttime_service : Auth session, token caching, fetch MOER │
 │  - services/live_scheduler   : 5-minute continuous window minimization │
-│  - job_service.py            : SQLite persistence, lifecycle validation│
-│  - database.py               : Non-destructive SQLite schema migration │
+│  - services/workload_executor: Real controlled workload execution      │
+│  - services/emissions_service: Scientific Energy (kWh) & CO2 (g) model │
+│  - services/cost_service     : Cloud serverless GB-second pricing      │
+│  - services/baseline_comp    : Immediate vs Carbon-Aware comparison    │
+│  - services/multi_region     : Carbon + Latency + Transfer Cost score  │
+│  - services/multi_objective  : Carbon Priority, Cost Priority, Balanced│
+│  - database.py               : SQLite persistence (jobs & carbon_data) │
 └────────────────────────────────────▲───────────────────────────────────┘
                                      │
            ┌─────────────────────────┴─────────────────────────┐
            ▼                                                   ▼
-┌──────────────────────┐                           ┌──────────────────────┐
-│     SQLite DB        │                           │   WattTime API v3    │
-│ jobs (34+ records,   │                           │ /v3/forecast (MOER)  │
-│ file metadata schema)│                           │ Region: CAISO_NORTH  │
-└──────────────────────┘                           └──────────────────────┘
+┌──────────────────────────┐                       ┌──────────────────────┐
+│        SQLite DB         │                       │   WattTime API v3    │
+│  - jobs (metadata & cost)│                       │ /v3/forecast (MOER)  │
+│  - carbon_data (history) │                       │ Region: CAISO_NORTH  │
+└──────────────────────────┘                       └──────────────────────┘
 ```
 
 ---
 
-## 2. Key Features & Implementation Phases
+## 2. Complete Modules Implementation (Modules 0 to 15)
 
-- **Carbon Intensity Standardization & Active Interval Window (Phase 2)**:
-  - Standardized internal forecast points emitting both `carbonIntensity` and `carbonIntensityGramsPerKWh`.
-  - Active 5-minute interval semantics (`timestamp <= now < timestamp + 5 min`), ensuring current intervals in progress are not prematurely discarded.
-  - Legitimate zero-carbon intensity readings (`0.0 gCO₂/kWh`) are strictly preserved and never conflated with missing or failed requests.
-- **Dynamic Chart & Dashboard Calibration (Phase 3)**:
-  - Recharts component dynamic Y-axis scaling (`[0, max(150, ceil(dataMax * 1.15))]`), preventing visual clipping of low/high values.
-  - Eliminated `Number(null) === 0` JavaScript bug in Header and Dashboard, preventing missing data from masquerading as `0.00 gCO₂/kWh`.
-  - Clear illustrative threshold labeling (`135 gCO₂/kWh`) and localized timestamp formatting.
-- **State Synchronization & Region Harmonization (Phase 4)**:
-  - Unified Jobs page and App state; changes made in Job Details or Workload Scheduling synchronize across views.
-  - Clarified region taxonomy: distinction between electric grid balancing authorities (e.g., `CAISO_NORTH`) and cloud data-center deployment regions (e.g., AWS `us-west-1`).
-- **Workload File Upload & Metadata Persistence (Phase 5)**:
-  - Workload file attachment UI with client-side name/size preview, replace/remove controls.
-  - Server-side byte calculation via stream seeking (`seek(0, 2); tell()`), enforcing a 15MB file ceiling.
-  - Safe local disk storage in `Backend/data/uploads/` with sanitized timestamped filenames.
-  - Backward-compatible SQLite schema migration automatically adding `file_name`, `file_size_bytes`, and `file_type` columns without data loss.
-- **Workload Lifecycle & Simulation Engine (Phase 6)**:
-  - State machine with strict transition validation: `Submitted` → `Scheduled` → `Running` → `Completed` (or `Failed` / `Not Scheduled`).
-  - Interactive "Simulate Cloud Execution" endpoint (`POST /api/jobs/<job_id>/execute`) that updates status to `Completed`, records `actual_runtime` and `completed_at`, transparently labeled as a demonstration simulation.
+| Module | Title | Primary Components & Implementation Highlights |
+|---|---|---|
+| **Module 0** | **Frontend API Contract** | Formalized REST specifications for `/api/schedule`, `/api/schedule-live`, `/api/jobs`, error codes, and payload schema. |
+| **Module 1** | **Backend Scaffold** | Modular Flask REST application with CORS, environment configuration, and health check. |
+| **Module 2** | **Frontend Integration** | Connected React frontend with live Flask API endpoints; synchronized state across pages. |
+| **Module 3** | **Job Model & SQLite DB** | Robust SQLite schema with non-destructive migrations storing execution parameters, file metadata, cost, and lifecycle states. |
+| **Module 4** | **Carbon Data Service** | `carbon_data` table storing timestamped regional intensities; integrated with WattTime API v3 with caching and query endpoints. |
+| **Module 5** | **Carbon-Aware Algorithm** | Dynamic continuous 5-minute window minimization; selects lowest-emission feasible slot before user deadline. |
+| **Module 6** | **Job Queue & Status** | Full state machine: `Submitted` → `Scheduled` → `Waiting` → `Running` → `Completed`, with `Cancelled` and `Failed` handlers. |
+| **Module 7** | **Workload Execution ⭐** | Real controlled workload implementations in `Backend/workloads/`: `data_processing.py`, `ml_training.py`, `file_processing.py`. Executes workloads, records output summaries and actual runtimes. |
+| **Module 8** | **Energy & CO₂ Engine ⭐⭐⭐** | Scientific hardware power model: $E = (P 	imes t)/1000\text{ kWh}$ and $CO_2 = E 	imes I\text{ g}$. Implemented in `services/emissions_service.py`. |
+| **Module 9** | **Baseline Comparison ⭐⭐⭐** | Controlled paired evaluation between Immediate Unscheduled Execution vs Carbon-Aware Scheduled Execution; computes $CO_2$ saved, % reduction, and delay. |
+| **Module 10** | **Serverless Cost Calculation** | Cloud serverless pricing model based on GB-seconds ($0.0000166667/GB-s) with regional multipliers and off-peak clean grid discounts. |
+| **Module 11** | **Multi-Region Scheduling ⭐⭐⭐** | Evaluates placement across candidate cloud regions using composite penalty: $\text{Score} = \text{Carbon} + \text{Latency penalty} + \text{Transfer cost penalty}$. |
+| **Module 12** | **Multi-Objective Scheduler ⭐⭐⭐** | Multi-attribute decision optimization supporting `Carbon Priority` (70/15/15), `Cost Priority` (15/70/15), and `Balanced` (40/40/20) weights. |
+| **Module 13** | **Analytics APIs** | `GET /api/analytics`, `GET /api/carbon/history`, `GET /api/jobs/history`, and `GET /api/regions`. |
+| **Module 14** | **AWS Serverless Implementation** | AWS SAM template (`template.yaml`), Lambda event handlers (`lambda_handlers.py`), Step Functions state machine, and cloud deployment guide (`serverless_guide.md`). |
+| **Module 15** | **Testing & Experimentation ⭐⭐⭐** | 40-workload empirical simulation suite (`run_experimentation.py`); generated `experiment_results.csv`, `experiment_results.json`, and academic report (`experiment_report.md`). |
 
 ---
 
@@ -68,6 +73,7 @@ A comprehensive full-stack engineering system that schedules deferrable serverle
 - **Backend**: Python 3.10+, Flask, Flask-CORS, Requests.
 - **Database**: SQLite 3 (with automatic non-destructive column migrations).
 - **Carbon Data**: WattTime API v3 (`co2_moer` marginal emissions rate).
+- **Cloud Blueprint**: AWS SAM, Lambda, DynamoDB, Step Functions, EventBridge.
 
 ---
 
@@ -85,14 +91,13 @@ cd Carbon-Aware-Scheduler
 ```
 
 ### 2. Configure Backend Environment
-Create `Backend/.env` (or verify existing configuration):
+Create or verify `Backend/.env`:
 ```env
 WATTTIME_USER=your_watttime_username
 WATTTIME_PASSWORD=your_watttime_password
 FLASK_ENV=development
 PORT=5000
 ```
-> **Note:** Never commit `.env` or credentials to version control.
 
 ### 3. Run Backend Server
 ```bash
@@ -117,19 +122,19 @@ Open your browser at `http://localhost:5173`.
 
 Run the comprehensive test suites from the repository root:
 
-### Backend Live Scheduler & Baseline Suite
+### All Modules Test Suite (Modules 0 through 15)
 ```powershell
-$env:PYTHONPATH="Backend"; python -m unittest Backend/test_live_scheduler.py
+$env:PYTHONPATH="Backend"; python -m unittest Backend/test_all_modules.py
 ```
 
-### Backend Phases 2–6 Integrity & Lifecycle Suite
+### Full Verification (All 31 Unit & Integration Tests)
 ```powershell
-$env:PYTHONPATH="Backend"; python -m unittest Backend/test_phases_suite.py
+$env:PYTHONPATH="Backend"; python -m unittest Backend/test_all_modules.py Backend/test_phases_suite.py Backend/test_live_scheduler.py
 ```
 
-### Legacy Static Scheduler Verification
+### Run Module 15 Empirical Experimentation Suite (40 Workloads)
 ```powershell
-python Backend/test_scheduler.py
+python Backend/experimentation/run_experimentation.py
 ```
 
 ### Production Frontend Build Verification
@@ -139,20 +144,37 @@ npm --prefix Frontend run build
 
 ---
 
-## 6. API Reference
+## 6. Key Empirical Findings (Module 15 Experiment)
+
+- **Workloads Evaluated:** 40 heterogeneous cloud workloads
+- **Overall Carbon Reduction:** **52.0%** (1,942.36 g CO₂ saved across 40 workloads)
+- **Overall Cost Savings:** **9.84%** reduction in serverless execution costs
+- **Average Scheduling Deferral:** **276.0 minutes** (feasible within all workload deadlines)
+- **Feasibility Success Rate:** **100.0%** (0 deadline violations)
+
+---
+
+## 7. API Reference
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/health` | Backend health check |
 | `GET` | `/api/carbon/live-forecast` | Normalized WattTime 5-minute forecast points |
 | `POST` | `/api/schedule-live` | Carbon-aware live scheduling (accepts JSON or `multipart/form-data`) |
-| `POST` | `/api/schedule` | Legacy static scheduler |
+| `POST` | `/api/schedule` | Legacy regional scheduler |
 | `GET` | `/api/jobs` | Retrieve all submitted workloads with file metadata |
 | `GET` | `/api/jobs/<job_id>` | Retrieve workload details by ID |
 | `POST` | `/api/jobs/<job_id>/status` | Update workload status with lifecycle transition validation |
-| `POST` | `/api/jobs/<job_id>/execute` | Run simulated cloud workload execution |
+| `POST` | `/api/jobs/<job_id>/execute` | Run controlled workload execution (data processing, ML training, file processing) |
+| `POST` | `/api/jobs/<job_id>/cancel` | Cancel a scheduled, waiting, or pending workload |
+| `GET` | `/api/analytics` | Aggregated carbon, cost, and scheduling analytics |
+| `GET` | `/api/carbon/history` | Historical carbon intensity records from SQLite |
+| `GET` | `/api/jobs/history` | Historical completed workloads with baseline metrics |
+| `GET` | `/api/regions` | Regional cloud & grid telemetry profiles |
+| `POST` | `/api/schedule-multi-region` | Multi-region placement optimization |
+| `POST` | `/api/schedule-multi-objective` | Multi-objective scheduling (Carbon, Cost, Delay) |
 
 ---
 
-## 7. License & Academic Attribution
-Developed as an engineering project on Carbon-Aware Cloud Computing and Serverless Workload Scheduling.
+## 8. License & Academic Attribution
+Developed as a final-year engineering project on Carbon-Aware Cloud Computing and Serverless Workload Scheduling.

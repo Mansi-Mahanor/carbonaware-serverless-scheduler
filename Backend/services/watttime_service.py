@@ -189,6 +189,18 @@ def get_live_forecast(
                 "WattTime returned no valid forecast points."
             )
 
+        try:
+            from database import record_carbon_data
+            for pt in points:
+                record_carbon_data(
+                    timestamp=pt["time"],
+                    region=region,
+                    carbon_intensity=pt["carbonIntensity"],
+                    source="WattTime API v3"
+                )
+        except Exception as e:
+            LOGGER.debug("Could not record carbon forecast to database: %s", e)
+
         # Log diagnostics without exposing credentials or API tokens.
         LOGGER.info(
             "WattTime forecast: region=%s, signal=%s, "

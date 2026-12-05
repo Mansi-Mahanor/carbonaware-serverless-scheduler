@@ -1,3 +1,11 @@
+from services.emissions_service import (
+    DEFAULT_WORKLOAD_POWER_WATTS,
+    calculate_energy_kwh,
+    calculate_co2_grams,
+)
+from services.cost_service import calculate_serverless_cost
+
+
 def time_to_minutes(time_str):
     """
     Convert HH:MM into minutes from midnight.
@@ -22,10 +30,13 @@ def minutes_to_time(total_minutes):
 
     return f"{hours:02d}:{minutes:02d}"
 
+
 def get_carbon_intensity_status(intensity):
     """
     Categorize carbon intensity.
     """
+    if intensity is None:
+        return "Unavailable"
 
     if intensity <= 135:
         return "Low"
@@ -34,6 +45,7 @@ def get_carbon_intensity_status(intensity):
         return "Medium"
 
     return "High"
+
 
 REGION_KEY_MAP = {
     "Mumbai (ap-south-1)": "Mumbai",
@@ -49,6 +61,7 @@ REGION_FULL_NAME_MAP = {
     "Tokyo": "Tokyo (ap-northeast-1)",
     "US East": "US East (us-east-1)"
 }
+
 
 def schedule_workload(job, carbon_forecast):
     """
@@ -72,6 +85,8 @@ def schedule_workload(job, carbon_forecast):
 
     carbon_aware = job.get("carbonAware", True)
 
+    preferred_region_key = REGION_KEY_MAP.get(preferred_region, "Mumbai")
+
     # Determine which regions can be considered
     if allow_region_change:
         target_regions = [
@@ -81,16 +96,9 @@ def schedule_workload(job, carbon_forecast):
             "US East"
         ]
     else:
-        target_regions = [
-            REGION_KEY_MAP.get(
-                preferred_region,
-                "Mumbai"
-            )
-        ]
+        target_regions = [preferred_region_key]
 
     feasible_slots = []
-
-    peak_intensity = 0
 
     # Examine every forecast slot
     for slot in carbon_forecast:
@@ -110,14 +118,16 @@ def schedule_workload(job, carbon_forecast):
 
                 intensity = slot.get(region)
 
-                if intensity is None:
+                if intensity is None or isinstance(intensity, bool):
                     continue
 
-                # Track highest intensity
-                peak_intensity = max(
-                    peak_intensity,
-                    intensity
-                )
+                try:
+                    numeric_intensity = float(intensity)
+                except (TypeError, ValueError):
+                    continue
+
+                if numeric_intensity < 0:
+                    continue
 
                 feasible_slots.append({
                     "time": slot_time,
@@ -125,7 +135,7 @@ def schedule_workload(job, carbon_forecast):
                     "regionKey": region,
                     "regionFullName":
                         REGION_FULL_NAME_MAP[region],
-                    "carbonIntensity": intensity,
+                    "carbonIntensity": numeric_intensity,
                     "completionTime":
                         minutes_to_time(completion_minutes)
                 })
@@ -140,58 +150,56 @@ def schedule_workload(job, carbon_forecast):
                 "No slot completed before deadline."
         }
 
+    # Baseline: earliest feasible slot in preferred region (or earliest overall)
+    baseline_slot = next(
+        (s for s in feasible_slots if s["regionKey"] == preferred_region_key),
+        feasible_slots[0]
+    )
+
     # Carbon-aware scheduling
     if carbon_aware:
-
         chosen_slot = min(
             feasible_slots,
             key=lambda x: x["carbonIntensity"]
         )
-
     # Normal scheduling
     else:
+        chosen_slot = baseline_slot
 
-        chosen_slot = feasible_slots[0]
+    power_watts = DEFAULT_WORKLOAD_POWER_WATTS
 
-    # Energy calculation
-    #
-    # Assumption:
-    # Average compute power = 1.5 kW
-    #
-    estimated_energy = (
-        estimated_runtime / 60
-    ) * 1.5
+    # Energy (kWh) = Power (W) * Runtime (hours) / 1000
+    estimated_energy = calculate_energy_kwh(estimated_runtime, power_watts=power_watts)
 
-    estimated_energy = round(
-        estimated_energy,
-        3
+    # CO2 (g) = Energy (kWh) * Carbon Intensity (gCO2/kWh)
+    estimated_co2 = calculate_co2_grams(estimated_energy, chosen_slot["carbonIntensity"])
+    baseline_co2 = calculate_co2_grams(estimated_energy, baseline_slot["carbonIntensity"])
+
+    if baseline_co2 is None or estimated_co2 is None:
+        co2_saved = None
+        co2_reduction_percent = None
+    elif baseline_co2 <= 0:
+        # Never report positive savings when baseline CO2 is zero
+        co2_saved = 0.0
+        co2_reduction_percent = 0.0
+    else:
+        co2_saved = round(max(0.0, baseline_co2 - estimated_co2), 1)
+        co2_reduction_percent = round(
+            max(0.0, ((baseline_co2 - estimated_co2) / baseline_co2) * 100.0),
+            2
+        )
+
+    delay_minutes = max(0, chosen_slot["slotMinutes"] - baseline_slot["slotMinutes"])
+
+    cost_usd = calculate_serverless_cost(
+        runtime_minutes=estimated_runtime,
+        region=chosen_slot["regionKey"],
+        carbon_intensity=chosen_slot["carbonIntensity"]
     )
-
-    # CO2 calculation
-    estimated_co2 = (
-        estimated_energy *
-        chosen_slot["carbonIntensity"]
-    )
-
-    estimated_co2 = round(
-        estimated_co2,
-        1
-    )
-
-    # Baseline using highest intensity
-    peak_co2 = (
-        estimated_energy *
-        peak_intensity
-    )
-
-    co2_saved = max(
-        0,
-        peak_co2 - estimated_co2
-    )
-
-    co2_saved = round(
-        co2_saved,
-        1
+    baseline_cost_usd = calculate_serverless_cost(
+        runtime_minutes=estimated_runtime,
+        region=baseline_slot["regionKey"],
+        carbon_intensity=baseline_slot["carbonIntensity"]
     )
 
     return {
@@ -212,14 +220,38 @@ def schedule_workload(job, carbon_forecast):
         "completionTime":
             chosen_slot["completionTime"],
 
+        "powerWatts":
+            power_watts,
+
         "estimatedCO2":
-            estimated_co2,
+            round(estimated_co2, 1) if estimated_co2 is not None else None,
 
         "estimatedEnergy":
-            estimated_energy,
+            round(estimated_energy, 3) if estimated_energy is not None else None,
+
+        "baselineCarbonIntensity":
+            baseline_slot["carbonIntensity"],
+
+        "baselineEnergy":
+            round(estimated_energy, 3) if estimated_energy is not None else None,
+
+        "baselineCO2":
+            round(baseline_co2, 1) if baseline_co2 is not None else None,
 
         "co2Saved":
             co2_saved,
+
+        "co2ReductionPercent":
+            co2_reduction_percent,
+
+        "delayMinutes":
+            delay_minutes,
+
+        "costUsd":
+            cost_usd,
+
+        "baselineCostUsd":
+            baseline_cost_usd,
 
         "estimatedRuntime":
             estimated_runtime,
