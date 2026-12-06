@@ -10,7 +10,7 @@
     "sha256": "b53fcc695f4b9bc0243488db89e6730f8fb4031f0e4dadfdb346a1ebdfa2df53",
     "md5": "9f1aa101d9e400f0bb630c73355c4cae"
   },
-  "archive_location": "C:\\Users\\Mansi\\Carbon-Aware-Scheduler\\Backend\\data\\outputs\\generated_workload_payload.txt.gz",
-  "execution_duration_seconds": 0.0028,
+  "archive_location": "D:\\BEVersion2\\carbonaware-serverless-scheduler\\Backend\\data\\outputs\\generated_workload_payload.txt.gz",
+  "execution_duration_seconds": 0.003,
   "status": "Success"
 }

@@ -264,7 +264,10 @@ export function mapBackendJob(job) {
     fileSizeBytes: job.file_size_bytes ?? job.fileSizeBytes ?? null,
     fileType: job.file_type ?? job.fileType ?? null,
 
-    optimizationObjective: job.optimization_objective ?? job.optimizationObjective ?? "Carbon Priority",
+    optimizationObjective: job.optimization_objective ?? job.optimizationObjective ?? "Carbon",
+    powerAssumptions: job.power_assumptions ?? job.powerAssumptions ?? null,
+    optimizationMetadata: job.optimization_metadata ?? job.optimizationMetadata ?? null,
+    regionalMetadata: job.regional_metadata ?? job.regionalMetadata ?? null,
     executionOutput: job.execution_output ?? job.executionOutput ?? null,
 
     createdAt: job.created_at ?? job.createdAt ?? "",
@@ -335,6 +338,40 @@ export async function scheduleMultiRegion(jobData) {
   const result = await response.json();
   if (!response.ok || !result.success) {
     throw new Error(result.message || "Multi-region scheduling failed");
+  }
+  return result.data;
+}
+
+export async function getSystemHealth(checkLive = false) {
+  const url = checkLive
+    ? `${API_BASE_URL}/health?check_live=true`
+    : `${API_BASE_URL}/health`;
+  const response = await fetch(url);
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(result.message || "Health check failed");
+  }
+  return result;
+}
+
+export async function getSettings() {
+  const response = await fetch(`${API_BASE_URL}/settings`);
+  const result = await response.json();
+  if (!response.ok || !result.success) {
+    throw new Error(result.message || "Failed to load settings");
+  }
+  return result.data;
+}
+
+export async function updateSettings(settingsPayload) {
+  const response = await fetch(`${API_BASE_URL}/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(settingsPayload),
+  });
+  const result = await response.json();
+  if (!response.ok || !result.success) {
+    throw new Error(result.message || "Failed to save settings");
   }
   return result.data;
 }

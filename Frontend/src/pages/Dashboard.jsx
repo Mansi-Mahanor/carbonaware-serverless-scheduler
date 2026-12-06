@@ -21,6 +21,8 @@ const REGION = 'CAISO_NORTH';
 
 export default function Dashboard({
   jobs = [],
+  regions = [],
+  analytics = null,
   carbonForecast = [],
   currentIntensity = null,
   forecastInfo = {},
@@ -28,49 +30,60 @@ export default function Dashboard({
   const navigate = useNavigate();
 
   // ==========================================
-  // JOB STATISTICS
+  // JOB & ANALYTICS STATISTICS (FROM BACKEND)
   // ==========================================
 
-  const totalJobs = jobs.length;
+  const totalJobs = analytics?.total_jobs ?? jobs.length;
 
-  const scheduledOrPending = jobs.filter((job) =>
+  const scheduledOrPending = analytics?.scheduled_jobs ?? jobs.filter((job) =>
     ['Submitted', 'Scheduled', 'Pending', 'Waiting', 'Running'].includes(job.status)
   ).length;
 
-  const completedJobs = jobs.filter(
+  const completedJobs = analytics?.completed_jobs ?? jobs.filter(
     (job) => job.status === 'Completed'
   ).length;
 
-  const totalCo2Saved = jobs
-    .reduce((total, job) => {
-      const saved = job.co2Saved ?? job.co2_saved;
-      const baseCo2 = job.baselineCo2 ?? job.baseline_co2;
-      const baseCi = job.baselineCarbonIntensity ?? job.baseline_carbon_intensity;
-      if (saved === null || saved === undefined) return total;
-      if (baseCo2 !== null && baseCo2 !== undefined && Number(baseCo2) <= 0 && baseCi !== null && baseCi !== undefined) {
-        return total;
-      }
-      const val = Number(saved);
-      return Number.isFinite(val) && val > 0 ? total + val : total;
-    }, 0)
-    .toFixed(1);
+  const computedCo2Saved = jobs.reduce((total, job) => {
+    const saved = job.co2Saved ?? job.co2_saved;
+    const baseCo2 = job.baselineCo2 ?? job.baseline_co2;
+    const baseCi = job.baselineCarbonIntensity ?? job.baseline_carbon_intensity;
+    if (saved === null || saved === undefined) return total;
+    if (baseCo2 == null && baseCi == null) return total;
+    if (baseCo2 !== null && Number(baseCo2) === 0 && Number(saved) > 0) return total;
+    const val = Number(saved);
+    return Number.isFinite(val) ? total + val : total;
+  }, 0);
+
+  const totalCo2Saved = (
+    analytics?.co2_saved != null ? Number(analytics.co2_saved) : computedCo2Saved
+  ).toFixed(2);
 
   const validReductionJobs = jobs.filter((j) => {
     const pct = j.co2ReductionPercent ?? j.co2_reduction_percent;
     const baseCo2 = j.baselineCo2 ?? j.baseline_co2;
     return pct !== null && pct !== undefined && baseCo2 !== null && baseCo2 !== undefined && Number(baseCo2) > 0;
   });
-  const avgReductionPct = validReductionJobs.length > 0
-    ? `${(validReductionJobs.reduce((sum, j) => sum + Number(j.co2ReductionPercent ?? j.co2_reduction_percent ?? 0), 0) / validReductionJobs.length).toFixed(1)}%`
-    : 'N/A';
+  const avgReductionPct = analytics?.average_reduction != null
+    ? `${Number(analytics.average_reduction).toFixed(1)}%`
+    : validReductionJobs.length > 0
+      ? `${(validReductionJobs.reduce((sum, j) => sum + Number(j.co2ReductionPercent ?? j.co2_reduction_percent ?? 0), 0) / validReductionJobs.length).toFixed(1)}%`
+      : 'Unavailable';
 
   const validDelayJobs = jobs.filter((j) => {
     const d = j.delayMinutes ?? j.delay_minutes;
     return d !== null && d !== undefined && Number.isFinite(Number(d));
   });
-  const avgDelayText = validDelayJobs.length > 0
-    ? `${(validDelayJobs.reduce((sum, j) => sum + Number(j.delayMinutes ?? j.delay_minutes), 0) / validDelayJobs.length).toFixed(1)} min`
-    : 'N/A';
+  const avgDelayText = analytics?.average_delay != null
+    ? `${Number(analytics.average_delay).toFixed(1)} min`
+    : validDelayJobs.length > 0
+      ? `${(validDelayJobs.reduce((sum, j) => sum + Number(j.delayMinutes ?? j.delay_minutes), 0) / validDelayJobs.length).toFixed(1)} min`
+      : 'Unavailable';
+
+  const supportedRegionsCount =
+    analytics?.supported_regions_count ?? (regions.length > 0 ? regions.length : null);
+  const availableObjectives = Array.isArray(analytics?.available_objectives) && analytics.available_objectives.length > 0
+    ? analytics.available_objectives.join(' · ')
+    : 'Unavailable';
 
   // ==========================================
   // LIVE WATTTIME FORECAST
@@ -313,13 +326,15 @@ export default function Dashboard({
           </div>
           <div style={{ width: 1, height: 32, background: '#e2e8f0' }} />
           <div style={{ textAlign: 'center' }}>
-            <span style={{ fontSize: 12, color: '#64748b', display: 'block' }}>Multi-Region Coverage</span>
-            <strong style={{ fontSize: 18, color: '#8b5cf6' }}>4 Regions</strong>
+            <span style={{ fontSize: 12, color: '#64748b', display: 'block' }}>Supported Regions</span>
+            <strong style={{ fontSize: 18, color: '#8b5cf6' }}>
+              {supportedRegionsCount != null ? `${supportedRegionsCount} Regions` : 'Unavailable'}
+            </strong>
           </div>
           <div style={{ width: 1, height: 32, background: '#e2e8f0' }} />
           <div style={{ textAlign: 'center' }}>
             <span style={{ fontSize: 12, color: '#64748b', display: 'block' }}>Optimization Objectives</span>
-            <strong style={{ fontSize: 18, color: '#059669' }}>Carbon · Cost · Balanced</strong>
+            <strong style={{ fontSize: 18, color: '#059669' }}>{availableObjectives}</strong>
           </div>
         </div>
       </div>

@@ -8,19 +8,18 @@ and selects the lowest-carbon feasible execution window.
 from datetime import datetime, timedelta, timezone
 from math import ceil, isfinite
 
+from config import DEFAULT_FORECAST_INTERVAL_SECONDS, normalize_objective_name
 from services.emissions_service import (
-    DEFAULT_WORKLOAD_POWER_WATTS,
+    resolve_power_assumptions,
     calculate_energy_kwh,
     calculate_co2_grams,
 )
-from services.cost_service import calculate_serverless_cost
+from services.cost_service import calculate_serverless_cost_breakdown
+from services.multi_objective_scheduler import score_and_select_candidate
 
 
 SLOT_MINUTES = 5
 SLOT_SECONDS = SLOT_MINUTES * 60
-
-# Assumed average workload power (1.5 kW = 1500 W).
-AVERAGE_POWER_KW = DEFAULT_WORKLOAD_POWER_WATTS / 1000.0
 
 
 def parse_utc(value):
@@ -124,12 +123,19 @@ def prepare_forecast_points(forecast):
     return points
 
 
-def evaluate_window(points, start_index, runtime_minutes):
+def evaluate_window(points, start_index, runtime_minutes, interval_seconds=DEFAULT_FORECAST_INTERVAL_SECONDS):
     """Evaluate a continuous forecast window covering the runtime."""
+    try:
+        slot_seconds = float(interval_seconds)
+        if not isfinite(slot_seconds) or slot_seconds <= 0:
+            slot_seconds = SLOT_SECONDS
+    except (TypeError, ValueError):
+        slot_seconds = SLOT_SECONDS
+
     start = points[start_index]["time"]
     completion = start + timedelta(minutes=runtime_minutes)
 
-    required_points = ceil(runtime_minutes / SLOT_MINUTES)
+    required_points = ceil((runtime_minutes * 60) / slot_seconds)
     window = points[
         start_index:start_index + required_points
     ]
@@ -137,32 +143,32 @@ def evaluate_window(points, start_index, runtime_minutes):
     if len(window) != required_points:
         return None
 
-    # Verify five-minute continuity.
+    # Verify interval continuity.
     for index in range(1, len(window)):
         elapsed_seconds = (
             window[index]["time"] - window[index - 1]["time"]
         ).total_seconds()
 
-        if elapsed_seconds != SLOT_SECONDS:
+        if elapsed_seconds != slot_seconds:
             return None
 
     # Ensure the final interval covers the entire workload.
     coverage_end = window[-1]["time"] + timedelta(
-        minutes=SLOT_MINUTES
+        seconds=slot_seconds
     )
 
     if coverage_end < completion:
         return None
 
     # Calculate the time-weighted average intensity.
-    # This supports runtimes that are not multiples of five minutes.
+    # This supports runtimes that are not multiples of the interval length.
     remaining_seconds = runtime_minutes * 60
     weighted_intensity = 0.0
 
     for point in window:
         duration_seconds = min(
             remaining_seconds,
-            SLOT_SECONDS
+            slot_seconds
         )
 
         if duration_seconds <= 0:
@@ -214,7 +220,15 @@ def schedule_live_workload(job, forecast):
             "No usable forecast values were returned."
         )
 
-    required_points = ceil(runtime / SLOT_MINUTES)
+    interval_seconds = forecast.get("intervalSeconds", DEFAULT_FORECAST_INTERVAL_SECONDS)
+    try:
+        slot_seconds = float(interval_seconds)
+        if not isfinite(slot_seconds) or slot_seconds <= 0:
+            slot_seconds = SLOT_SECONDS
+    except (TypeError, ValueError):
+        slot_seconds = SLOT_SECONDS
+
+    required_points = ceil((runtime * 60) / slot_seconds)
     feasible = []
 
     for index in range(len(points) - required_points + 1):
@@ -222,6 +236,7 @@ def schedule_live_workload(job, forecast):
             points,
             index,
             runtime,
+            interval_seconds=slot_seconds,
         )
 
         if candidate is None:
@@ -249,55 +264,107 @@ def schedule_live_workload(job, forecast):
 
     # Candidate windows are chronologically ordered.
     earliest = feasible[0]
+    region = forecast.get("region") or "CAISO_NORTH"
 
-    # Choose the lowest-carbon window or the earliest window.
-    if carbon_aware:
-        chosen = min(
-            feasible,
-            key=lambda candidate: candidate["averageIntensity"],
+    power_assumptions = resolve_power_assumptions(
+        cpu_cores=job.get("cpuCores", job.get("cpu_cores")),
+        memory_gb=job.get("memoryGb", job.get("memory_gb")),
+        power_watts=job.get("powerWatts", job.get("power_watts")),
+    )
+    power_watts = power_assumptions["power_watts"]
+
+    requested_objective = job.get("optimizationObjective", job.get("optimization_objective", "Carbon"))
+    canonical_objective = normalize_objective_name(requested_objective)
+
+    # Compute consistent cost and deferral for every feasible window
+    for candidate in feasible:
+        candidate_delay = max(
+            0,
+            int(round((candidate["start"] - earliest["start"]).total_seconds() / 60.0)),
         )
+        candidate_cost_breakdown = calculate_serverless_cost_breakdown(
+            runtime_minutes=runtime,
+            memory_gb=power_assumptions["memory_gb"],
+            region=region,
+        )
+        candidate["delayMinutes"] = candidate_delay
+        candidate["costUsd"] = candidate_cost_breakdown["total_cost_usd"]
+        candidate["costBreakdown"] = candidate_cost_breakdown
+        candidate["region"] = region
+
+    # Choose optimal feasible window using selected objective (or earliest when carbonAware=False)
+    if carbon_aware:
+        selection = score_and_select_candidate(feasible, objective=canonical_objective)
+        chosen = selection["best"]
+        optimization_metadata = {
+            "objective": canonical_objective,
+            "weights": selection["weights"],
+            "carbonScore": chosen["carbonScore"],
+            "costScore": chosen["costScore"],
+            "delayScore": chosen["delayScore"],
+            "compositeScore": chosen["compositeScore"],
+            "ranges": selection["ranges"],
+            "explanation": selection["explanation"],
+            "candidateCount": len(feasible),
+        }
     else:
         chosen = earliest
+        optimization_metadata = {
+            "objective": "Immediate (Carbon-Aware Disabled)",
+            "weights": None,
+            "carbonScore": None,
+            "costScore": None,
+            "delayScore": 0.0,
+            "compositeScore": None,
+            "ranges": None,
+            "explanation": "Carbon-aware optimization disabled; selected earliest feasible execution window.",
+            "candidateCount": len(feasible),
+        }
 
-    power_watts = DEFAULT_WORKLOAD_POWER_WATTS
-
-    # Energy (kWh) = Power (W) * Runtime (hours) / 1000
-    energy_kwh = calculate_energy_kwh(runtime, power_watts=power_watts)
+    # Energy (kWh) = Power (W) * Runtime (hours) / 1000 (keep unrounded internally)
+    raw_energy_kwh = calculate_energy_kwh(
+        runtime,
+        power_watts=power_watts,
+        round_digits=None,
+    )
 
     # Estimated emissions (g) = Energy (kWh) * Carbon Intensity (gCO2/kWh)
-    estimated_co2_grams = calculate_co2_grams(energy_kwh, chosen["averageIntensity"])
+    raw_estimated_co2 = calculate_co2_grams(
+        raw_energy_kwh,
+        chosen["averageIntensity"],
+        round_digits=None,
+    )
 
     # Baseline emissions using the exact same energy and the earliest feasible slot
-    baseline_co2_grams = calculate_co2_grams(energy_kwh, earliest["averageIntensity"])
+    raw_baseline_co2 = calculate_co2_grams(
+        raw_energy_kwh,
+        earliest["averageIntensity"],
+        round_digits=None,
+    )
 
-    # Savings and percentage compared with the earliest feasible window
-    if baseline_co2_grams is None or estimated_co2_grams is None:
+    estimated_co2_grams = round(raw_estimated_co2, 3) if raw_estimated_co2 is not None else None
+    baseline_co2_grams = round(raw_baseline_co2, 3) if raw_baseline_co2 is not None else None
+
+    # Savings and percentage compared with the earliest feasible window (preserve negative deltas)
+    if raw_baseline_co2 is None or raw_estimated_co2 is None:
         saved_grams = None
         reduction_pct = None
-    elif baseline_co2_grams <= 0:
-        # Never report positive CO2 savings when baseline CO2 is zero
-        saved_grams = 0.0
-        reduction_pct = 0.0
     else:
-        saved_grams = max(0.0, baseline_co2_grams - estimated_co2_grams)
-        reduction_pct = round((saved_grams / baseline_co2_grams) * 100.0, 2)
+        raw_saved = raw_baseline_co2 - raw_estimated_co2
+        saved_grams = round(raw_saved, 3)
+        if raw_baseline_co2 > 0:
+            reduction_pct = round((raw_saved / raw_baseline_co2) * 100.0, 2)
+        elif raw_estimated_co2 == 0:
+            reduction_pct = 0.0
+        else:
+            reduction_pct = None
 
-    delay_minutes = max(
-        0,
-        int(round((chosen["start"] - earliest["start"]).total_seconds() / 60.0))
-    )
+    delay_minutes = chosen["delayMinutes"]
 
-    region = forecast.get("region") or "CAISO_NORTH"
-    sched_cost_usd = calculate_serverless_cost(
-        runtime_minutes=runtime,
-        region=region,
-        carbon_intensity=chosen["averageIntensity"]
-    )
-    baseline_cost_usd = calculate_serverless_cost(
-        runtime_minutes=runtime,
-        region=region,
-        carbon_intensity=earliest["averageIntensity"]
-    )
+    cost_breakdown = chosen["costBreakdown"]
+    baseline_cost_breakdown = earliest["costBreakdown"]
+    sched_cost_usd = cost_breakdown["total_cost_usd"]
+    baseline_cost_usd = baseline_cost_breakdown["total_cost_usd"]
 
     # Diagnostics to verify the savings calculation.
     print("\n--- SAVINGS BASELINE CHECK ---")
@@ -344,7 +411,8 @@ def schedule_live_workload(job, forecast):
 
         "estimatedRuntime": runtime,
         "powerWatts": power_watts,
-        "estimatedEnergyKWh": round(energy_kwh, 4),
+        "powerAssumptions": power_assumptions,
+        "estimatedEnergyKWh": round(raw_energy_kwh, 6),
 
         "averageCarbonIntensityGramsPerKWh": round(
             chosen["averageIntensity"], 3
@@ -353,21 +421,20 @@ def schedule_live_workload(job, forecast):
             earliest["averageIntensity"], 3
         ),
 
-        "estimatedCO2Grams": round(
-            estimated_co2_grams, 3
-        ) if estimated_co2_grams is not None else None,
-        "baselineEnergyKWh": round(energy_kwh, 4),
-        "baselineCO2Grams": round(
-            baseline_co2_grams, 3
-        ) if baseline_co2_grams is not None else None,
+        "estimatedCO2Grams": estimated_co2_grams,
+        "baselineEnergyKWh": round(raw_energy_kwh, 6),
+        "baselineCO2Grams": baseline_co2_grams,
 
-        "co2SavedGramsVsEarliest": round(
-            saved_grams, 3
-        ) if saved_grams is not None else None,
+        "co2SavedGramsVsEarliest": saved_grams,
         "co2ReductionPercent": reduction_pct,
         "delayMinutes": delay_minutes,
         "costUsd": sched_cost_usd,
         "baselineCostUsd": baseline_cost_usd,
+        "costBreakdown": cost_breakdown,
+        "baselineCostBreakdown": baseline_cost_breakdown,
+        "optimizationObjective": optimization_metadata["objective"],
+        "optimizationMetadata": optimization_metadata,
+        "isEstimatedMetrics": True,
 
         "carbonStatus": carbon_status,
         "carbonStatusBasis": (

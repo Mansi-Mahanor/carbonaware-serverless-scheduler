@@ -247,12 +247,14 @@ class TestLiveScheduler(unittest.TestCase):
             forecast,
         )
 
-        # Energy = 10 / 60 * 1.5 = 0.25 kWh
-        # Baseline emissions = 0.25 * 300 = 75 g
-        # Selected emissions = 0.25 * 100 = 25 g
-        self.assertEqual(result["estimatedEnergyKWh"], 0.25)
-        self.assertEqual(result["estimatedCO2Grams"], 25.0)
-        self.assertEqual(result["co2SavedGramsVsEarliest"], 50.0)
+        # Standardized component power: 60.76 W -> 10 min = 0.010126667 kWh
+        # Baseline emissions = 0.010126667 * 300 = 3.038 g
+        # Selected emissions = 0.010126667 * 100 = 1.013 g
+        self.assertEqual(result["powerWatts"], 60.76)
+        self.assertEqual(result["estimatedEnergyKWh"], 0.010127)
+        self.assertEqual(result["estimatedCO2Grams"], 1.013)
+        self.assertEqual(result["baselineCO2Grams"], 3.038)
+        self.assertEqual(result["co2SavedGramsVsEarliest"], 2.025)
 
     def test_12_zero_intensity_is_preferred(self):
         forecast = self.make_forecast([200, 200, 0, 0, 100, 100])

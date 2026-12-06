@@ -1,14 +1,16 @@
 import os
 import threading
 import time
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-from database import init_db
+from config import SUPPORTED_REGIONS
+from database import init_db, get_db_connection
 from routes.schedule_routes import schedule_bp
 from routes.jobs import jobs_bp
 from routes.carbon import carbon_bp
 from routes.analytics import analytics_bp
+from services.watttime_service import check_watttime_status, get_live_forecast
 from services.workload_executor import process_due_workloads
 
 
@@ -49,10 +51,50 @@ def start_due_job_worker(interval_seconds=15):
 
 @app.route("/api/health", methods=["GET"])
 def health():
+    db_ok = False
+    db_error = None
+    try:
+        conn = get_db_connection()
+        conn.execute("SELECT 1").fetchone()
+        conn.close()
+        db_ok = True
+    except Exception as exc:
+        db_error = str(exc)
+
+    wt_status = check_watttime_status()
+    check_live = str(request.args.get("check_live", "")).lower() in ("1", "true", "yes")
+    wt_live_ok = None
+    wt_live_message = None
+
+    if check_live:
+        if not wt_status["configured"]:
+            wt_live_ok = False
+            wt_live_message = wt_status["message"]
+        else:
+            try:
+                probe = get_live_forecast(region="CAISO_NORTH", horizon_hours=1)
+                wt_live_ok = len(probe.get("data", [])) > 0
+                wt_live_message = (
+                    f"Verified live WattTime forecast ({len(probe.get('data', []))} points for CAISO_NORTH)"
+                )
+            except Exception as exc:
+                wt_live_ok = False
+                wt_live_message = str(exc)
 
     return jsonify({
         "success": True,
-        "message": "Carbon-Aware Scheduler Backend is running"
+        "message": "Carbon-Aware Scheduler Backend is running",
+        "database": {
+            "connected": db_ok,
+            "engine": "SQLite",
+            "error": db_error,
+        },
+        "watttime": {
+            **wt_status,
+            "liveVerified": wt_live_ok,
+            "liveMessage": wt_live_message,
+        },
+        "supportedRegionsCount": len(SUPPORTED_REGIONS),
     })
 
 

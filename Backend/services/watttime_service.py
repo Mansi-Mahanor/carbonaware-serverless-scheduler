@@ -22,6 +22,28 @@ ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
 
 
+def get_watttime_credentials():
+    """Return configured WattTime credentials from environment (supports legacy WATTTIME_USER)."""
+    username = os.getenv("WATTTIME_USERNAME") or os.getenv("WATTTIME_USER")
+    password = os.getenv("WATTTIME_PASSWORD")
+    return username, password
+
+
+def check_watttime_status():
+    """Return non-secret WattTime configuration status."""
+    username, password = get_watttime_credentials()
+    configured = bool(username and password)
+    return {
+        "configured": configured,
+        "provider": "WattTime API v3",
+        "message": (
+            "WattTime credentials configured"
+            if configured
+            else "WattTime credentials missing from environment"
+        ),
+    }
+
+
 def get_live_forecast(
     region="CAISO_NORTH",
     signal_type="co2_moer",
@@ -29,8 +51,7 @@ def get_live_forecast(
 ):
     """Fetch and validate a live WattTime forecast."""
 
-    username = os.getenv("WATTTIME_USERNAME")
-    password = os.getenv("WATTTIME_PASSWORD")
+    username, password = get_watttime_credentials()
 
     if not username or not password:
         raise RuntimeError(

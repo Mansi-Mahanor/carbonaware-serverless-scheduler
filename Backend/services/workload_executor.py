@@ -19,7 +19,7 @@ from workloads.data_processing import run_data_processing
 from workloads.ml_training import run_ml_training
 from workloads.file_processing import run_file_processing
 from services.emissions_service import (
-    DEFAULT_WORKLOAD_POWER_WATTS,
+    resolve_power_assumptions,
     calculate_energy_kwh,
     calculate_co2_grams,
 )
@@ -214,27 +214,39 @@ def execute_controlled_workload(job_id, now=None):
 
         # 3. Preserve consistent workload emissions & energy calculations
         est_runtime = job.get("estimated_runtime") or 30
-        power_watts = job.get("power_watts")
-        if power_watts is None or power_watts <= 0:
-            power_watts = DEFAULT_WORKLOAD_POWER_WATTS
+        existing_assumptions = job.get("power_assumptions")
+        if isinstance(existing_assumptions, str):
+            try:
+                existing_assumptions = json.loads(existing_assumptions)
+            except Exception:
+                existing_assumptions = None
+
+        assumptions = resolve_power_assumptions(
+            cpu_cores=existing_assumptions.get("cpu_cores") if isinstance(existing_assumptions, dict) else None,
+            memory_gb=existing_assumptions.get("memory_gb") if isinstance(existing_assumptions, dict) else None,
+            power_watts=job.get("power_watts"),
+        )
+        power_watts = assumptions["power_watts"]
 
         # Preserve legitimate 0.0 carbon intensity; never fall back to 100.0 or 0.0 when None
         carbon_intensity = job.get("carbon_intensity")
         if carbon_intensity is None:
             carbon_intensity = job.get("carbonIntensity")
 
-        estimated_energy = calculate_energy_kwh(est_runtime, power_watts=power_watts)
-        estimated_co2 = calculate_co2_grams(estimated_energy, carbon_intensity)
+        raw_estimated_energy = calculate_energy_kwh(est_runtime, power_watts=power_watts, round_digits=None)
+        estimated_energy = round(raw_estimated_energy, 6) if raw_estimated_energy is not None else None
+        estimated_co2 = calculate_co2_grams(raw_estimated_energy, carbon_intensity)
 
-        actual_wall_energy_kwh = calculate_energy_kwh(actual_runtime_minutes, power_watts=power_watts)
-        actual_wall_co2_grams = calculate_co2_grams(actual_wall_energy_kwh, carbon_intensity)
+        raw_wall_energy = calculate_energy_kwh(actual_runtime_minutes, power_watts=power_watts, round_digits=None)
+        actual_wall_energy_kwh = round(raw_wall_energy, 8) if raw_wall_energy is not None else None
+        actual_wall_co2_grams = calculate_co2_grams(raw_wall_energy, carbon_intensity, round_digits=6)
 
         cost_usd = job.get("cost_usd")
         if cost_usd is None:
             cost_usd = calculate_serverless_cost(
                 runtime_minutes=est_runtime,
+                memory_gb=assumptions["memory_gb"],
                 region=job.get("region", "CAISO_NORTH"),
-                carbon_intensity=carbon_intensity
             )
 
         # Keep completion_time consistent with selected_time + estimated_runtime
@@ -256,13 +268,23 @@ def execute_controlled_workload(job_id, now=None):
             "execution_mode": "Controlled Workload Execution (Simulated Demonstration)",
             "scheduled_start_time": job.get("selected_time"),
             "planned_completion_time": completion_time,
+            "estimated_runtime_minutes": est_runtime,
             "simulated_runtime_minutes": est_runtime,
             "actual_wall_clock_seconds": wall_clock_seconds,
             "actual_runtime_minutes": actual_runtime_minutes,
-            "actual_wall_clock_energy_kwh": actual_wall_energy_kwh,
-            "actual_wall_clock_co2_grams": actual_wall_co2_grams,
+            "power_assumptions": assumptions,
+            "estimated_energy_kwh": estimated_energy,
+            "estimated_co2_grams": estimated_co2,
             "scheduled_window_energy_kwh": estimated_energy,
             "scheduled_window_co2_grams": estimated_co2,
+            "demonstration_script_estimated_energy_kwh": actual_wall_energy_kwh,
+            "demonstration_script_estimated_co2_grams": actual_wall_co2_grams,
+            "measured_energy_kwh": None,
+            "measured_co2_grams": None,
+            "measurement_note": (
+                "Wall-clock runtime is measured for the local Python demonstration script; "
+                "energy and CO2 values are model-based estimates, not hardware power meter measurements."
+            ),
             "uploaded_file_name": file_name,
             "stored_file_name": stored_file_name,
             "resolved_input_file": Path(input_file_path).name if input_file_path else None,
@@ -276,6 +298,7 @@ def execute_controlled_workload(job_id, now=None):
             "completion_time": completion_time,
             "completed_at": completed_at,
             "power_watts": power_watts,
+            "power_assumptions": assumptions,
             "estimated_energy": estimated_energy,
             "estimated_co2": estimated_co2,
             "cost_usd": cost_usd,

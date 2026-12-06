@@ -1,3 +1,5 @@
+import json
+from config import DEFAULT_WORKLOAD_POWER_WATTS
 from database import get_db_connection
 
 
@@ -73,6 +75,21 @@ def _pick_update(mapping, existing, col_name, *keys):
     return None
 
 
+def _parse_json_field(value):
+    if value is None or not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except Exception:
+        return value
+
+
+def _serialize_json_field(value):
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value)
+
+
 def _format_job_row(row):
     """
     Return a job dictionary with synchronized snake_case and camelCase keys.
@@ -93,6 +110,7 @@ def _format_job_row(row):
 
     d["carbonIntensity"] = d.get("carbon_intensity")
     d["powerWatts"] = d.get("power_watts")
+    d["powerAssumptions"] = _parse_json_field(d.get("power_assumptions"))
     d["estimatedEnergy"] = d.get("estimated_energy")
     d["estimatedCO2"] = d.get("estimated_co2")
     d["co2Saved"] = d.get("co2_saved")
@@ -106,6 +124,8 @@ def _format_job_row(row):
     d["delayMinutes"] = d.get("delay_minutes")
 
     d["optimizationObjective"] = d.get("optimization_objective")
+    d["optimizationMetadata"] = _parse_json_field(d.get("optimization_metadata"))
+    d["regionalMetadata"] = _parse_json_field(d.get("regional_metadata"))
     d["executionOutput"] = d.get("execution_output")
 
     d["fileName"] = d.get("file_name")
@@ -180,6 +200,7 @@ def create_job(job):
             region,
             carbon_intensity,
             power_watts,
+            power_assumptions,
             estimated_energy,
             estimated_co2,
             co2_saved,
@@ -197,11 +218,13 @@ def create_job(job):
             file_size_bytes,
             file_type,
             optimization_objective,
+            optimization_metadata,
+            regional_metadata,
             execution_output,
             created_at,
             completed_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         job_id,
         _pick(job, "name", "job_name", default="Unnamed Job"),
@@ -214,7 +237,8 @@ def create_job(job):
         _pick(job, "completionTime", "completion_time"),
         _pick(job, "selectedRegion", "region", default=""),
         _pick(job, "carbonIntensity", "carbon_intensity"),
-        _pick(job, "powerWatts", "power_watts", default=1500.0),
+        _pick(job, "powerWatts", "power_watts", default=DEFAULT_WORKLOAD_POWER_WATTS),
+        _serialize_json_field(_pick(job, "powerAssumptions", "power_assumptions")),
         _pick(job, "estimatedEnergy", "estimated_energy"),
         _pick(job, "estimatedCO2", "estimated_co2"),
         _pick(job, "co2Saved", "co2_saved"),
@@ -231,7 +255,9 @@ def create_job(job):
         _pick(job, "storedFileName", "stored_file_name"),
         _pick(job, "fileSizeBytes", "file_size_bytes"),
         _pick(job, "fileType", "file_type"),
-        _pick(job, "optimizationObjective", "optimization_objective", default="Carbon Priority"),
+        _pick(job, "optimizationObjective", "optimization_objective", default="Carbon"),
+        _serialize_json_field(_pick(job, "optimizationMetadata", "optimization_metadata")),
+        _serialize_json_field(_pick(job, "regionalMetadata", "regional_metadata")),
         _pick(job, "executionOutput", "execution_output"),
         _pick(job, "createdAt", "created_at", default=""),
         completed_at
@@ -322,6 +348,7 @@ def update_job(job_id, job):
             region = ?,
             carbon_intensity = ?,
             power_watts = ?,
+            power_assumptions = ?,
             estimated_energy = ?,
             estimated_co2 = ?,
             co2_saved = ?,
@@ -339,6 +366,8 @@ def update_job(job_id, job):
             file_size_bytes = ?,
             file_type = ?,
             optimization_objective = ?,
+            optimization_metadata = ?,
+            regional_metadata = ?,
             execution_output = ?,
             completed_at = ?
         WHERE job_id = ?
@@ -354,6 +383,9 @@ def update_job(job_id, job):
         _pick_update(job, existing, "region", "selectedRegion", "region"),
         _pick_update(job, existing, "carbon_intensity", "carbonIntensity", "carbon_intensity"),
         _pick_update(job, existing, "power_watts", "powerWatts", "power_watts"),
+        _serialize_json_field(_pick_update(
+            job, existing, "power_assumptions", "powerAssumptions", "power_assumptions"
+        )),
         _pick_update(job, existing, "estimated_energy", "estimatedEnergy", "estimated_energy"),
         _pick_update(job, existing, "estimated_co2", "estimatedCO2", "estimated_co2"),
         _pick_update(job, existing, "co2_saved", "co2Saved", "co2_saved"),
@@ -380,6 +412,14 @@ def update_job(job_id, job):
             job, existing, "optimization_objective",
             "optimizationObjective", "optimization_objective"
         ),
+        _serialize_json_field(_pick_update(
+            job, existing, "optimization_metadata",
+            "optimizationMetadata", "optimization_metadata"
+        )),
+        _serialize_json_field(_pick_update(
+            job, existing, "regional_metadata",
+            "regionalMetadata", "regional_metadata"
+        )),
         _pick_update(job, existing, "execution_output", "executionOutput", "execution_output"),
         completed_at,
         job_id

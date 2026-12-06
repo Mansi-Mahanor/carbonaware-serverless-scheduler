@@ -1,4 +1,5 @@
 from flask import Blueprint, jsonify, request
+from config import REGION_ID_ALIASES, SUPPORTED_REGIONS
 from services.watttime_service import get_live_forecast
 
 from services.carbon_service import (
@@ -119,7 +120,19 @@ def region_carbon_forecast(region):
 
 @carbon_bp.route("/carbon/live-forecast", methods=["GET"])
 def live_carbon_forecast():
-    region = request.args.get("region", "CAISO_NORTH").strip()
+    raw_region = request.args.get("region", "CAISO_NORTH").strip()
+    if not raw_region:
+        return jsonify({
+            "success": False,
+            "message": "region query parameter is required."
+        }), 400
+
+    canonical_region = REGION_ID_ALIASES.get(raw_region, raw_region)
+    watttime_region = (
+        SUPPORTED_REGIONS[canonical_region]["watttime_region"]
+        if canonical_region in SUPPORTED_REGIONS
+        else raw_region
+    )
 
     try:
         horizon_hours = int(request.args.get("horizon_hours", "24"))
@@ -137,7 +150,7 @@ def live_carbon_forecast():
 
     try:
         result = get_live_forecast(
-            region=region,
+            region=watttime_region,
             signal_type="co2_moer",
             horizon_hours=horizon_hours
         )

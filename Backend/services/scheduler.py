@@ -1,5 +1,5 @@
 from services.emissions_service import (
-    DEFAULT_WORKLOAD_POWER_WATTS,
+    resolve_power_assumptions,
     calculate_energy_kwh,
     calculate_co2_grams,
 )
@@ -166,40 +166,47 @@ def schedule_workload(job, carbon_forecast):
     else:
         chosen_slot = baseline_slot
 
-    power_watts = DEFAULT_WORKLOAD_POWER_WATTS
+    power_assumptions = resolve_power_assumptions(
+        cpu_cores=job.get("cpuCores", job.get("cpu_cores")),
+        memory_gb=job.get("memoryGb", job.get("memory_gb")),
+        power_watts=job.get("powerWatts", job.get("power_watts")),
+    )
+    power_watts = power_assumptions["power_watts"]
 
     # Energy (kWh) = Power (W) * Runtime (hours) / 1000
-    estimated_energy = calculate_energy_kwh(estimated_runtime, power_watts=power_watts)
+    raw_energy = calculate_energy_kwh(estimated_runtime, power_watts=power_watts, round_digits=None)
 
     # CO2 (g) = Energy (kWh) * Carbon Intensity (gCO2/kWh)
-    estimated_co2 = calculate_co2_grams(estimated_energy, chosen_slot["carbonIntensity"])
-    baseline_co2 = calculate_co2_grams(estimated_energy, baseline_slot["carbonIntensity"])
+    raw_estimated_co2 = calculate_co2_grams(raw_energy, chosen_slot["carbonIntensity"], round_digits=None)
+    raw_baseline_co2 = calculate_co2_grams(raw_energy, baseline_slot["carbonIntensity"], round_digits=None)
 
-    if baseline_co2 is None or estimated_co2 is None:
+    estimated_co2 = round(raw_estimated_co2, 3) if raw_estimated_co2 is not None else None
+    baseline_co2 = round(raw_baseline_co2, 3) if raw_baseline_co2 is not None else None
+
+    if raw_baseline_co2 is None or raw_estimated_co2 is None:
         co2_saved = None
         co2_reduction_percent = None
-    elif baseline_co2 <= 0:
-        # Never report positive savings when baseline CO2 is zero
-        co2_saved = 0.0
-        co2_reduction_percent = 0.0
     else:
-        co2_saved = round(max(0.0, baseline_co2 - estimated_co2), 1)
-        co2_reduction_percent = round(
-            max(0.0, ((baseline_co2 - estimated_co2) / baseline_co2) * 100.0),
-            2
-        )
+        raw_saved = raw_baseline_co2 - raw_estimated_co2
+        co2_saved = round(raw_saved, 3)
+        if raw_baseline_co2 > 0:
+            co2_reduction_percent = round((raw_saved / raw_baseline_co2) * 100.0, 2)
+        elif raw_estimated_co2 == 0:
+            co2_reduction_percent = 0.0
+        else:
+            co2_reduction_percent = None
 
     delay_minutes = max(0, chosen_slot["slotMinutes"] - baseline_slot["slotMinutes"])
 
     cost_usd = calculate_serverless_cost(
         runtime_minutes=estimated_runtime,
+        memory_gb=power_assumptions["memory_gb"],
         region=chosen_slot["regionKey"],
-        carbon_intensity=chosen_slot["carbonIntensity"]
     )
     baseline_cost_usd = calculate_serverless_cost(
         runtime_minutes=estimated_runtime,
+        memory_gb=power_assumptions["memory_gb"],
         region=baseline_slot["regionKey"],
-        carbon_intensity=baseline_slot["carbonIntensity"]
     )
 
     return {
@@ -223,20 +230,23 @@ def schedule_workload(job, carbon_forecast):
         "powerWatts":
             power_watts,
 
+        "powerAssumptions":
+            power_assumptions,
+
         "estimatedCO2":
-            round(estimated_co2, 1) if estimated_co2 is not None else None,
+            estimated_co2,
 
         "estimatedEnergy":
-            round(estimated_energy, 3) if estimated_energy is not None else None,
+            round(raw_energy, 6) if raw_energy is not None else None,
 
         "baselineCarbonIntensity":
             baseline_slot["carbonIntensity"],
 
         "baselineEnergy":
-            round(estimated_energy, 3) if estimated_energy is not None else None,
+            round(raw_energy, 6) if raw_energy is not None else None,
 
         "baselineCO2":
-            round(baseline_co2, 1) if baseline_co2 is not None else None,
+            baseline_co2,
 
         "co2Saved":
             co2_saved,

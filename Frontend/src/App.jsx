@@ -19,6 +19,11 @@ import Settings from './pages/Settings';
 import {
   getJobs,
   getCarbonForecast,
+  getRegions,
+  getAnalytics,
+  getSettings,
+  updateSettings,
+  getSystemHealth,
 } from './utils/api';
 
 // --------------------------------------------------
@@ -213,7 +218,11 @@ const normalizeJob = (job = {}) => ({
 
 export default function App() {
   const [jobs, setJobs] = useState([]);
+  const [regions, setRegions] = useState([]);
+  const [analytics, setAnalytics] = useState(null);
+  const [systemHealth, setSystemHealth] = useState(null);
   const [carbonForecast, setCarbonForecast] = useState([]);
+  const [forecastError, setForecastError] = useState('');
   const [currentIntensity, setCurrentIntensity] = useState(null);
 
   const [forecastInfo, setForecastInfo] = useState({
@@ -229,122 +238,149 @@ export default function App() {
     defaultRegion: DEFAULT_REGION,
     carbonAware: true,
     allowRegionChange: true,
+    optimizationObjective: 'Carbon',
+    runtimeSafetyMargin: '10%',
+    cpuCores: 2,
+    memoryGb: 2,
   });
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   // ------------------------------------------------
-  // LOAD JOBS AND LIVE WATTTIME FORECAST
+  // FORECAST NORMALIZATION HELPER
+  // ------------------------------------------------
+
+  const applyForecastResult = useCallback((forecastResult, targetRegion = DEFAULT_REGION) => {
+    const forecastPoints = forecastResult?.data;
+    if (!Array.isArray(forecastPoints) || forecastPoints.length === 0) {
+      throw new Error(
+        `WattTime returned no forecast points for ${targetRegion}. Check the backend and API response.`
+      );
+    }
+
+    const latestPoint = getLatestForecastPoint(
+      forecastPoints,
+      forecastResult?.intervalSeconds || 300
+    );
+
+    const normalizedForecast = forecastPoints
+      .map((point) => {
+        const time = point?.time || point?.point_time;
+        const rawIntensity =
+          point?.carbonIntensity ??
+          point?.carbonIntensityGramsPerKWh ??
+          point?.value;
+        if (
+          rawIntensity === null ||
+          rawIntensity === undefined ||
+          rawIntensity === '' ||
+          typeof rawIntensity === 'boolean'
+        ) {
+          return null;
+        }
+        const intensity = Number(rawIntensity);
+        if (!time || !Number.isFinite(intensity) || intensity < 0) {
+          return null;
+        }
+        return {
+          ...point,
+          time,
+          carbonIntensity: intensity,
+          carbonIntensityGramsPerKWh: intensity,
+        };
+      })
+      .filter(Boolean);
+
+    setCarbonForecast(normalizedForecast);
+    setCurrentIntensity(latestPoint ? latestPoint.intensity : null);
+    setForecastInfo({
+      region: forecastResult.region || targetRegion,
+      source: forecastResult.source || 'WattTime API V3',
+      signalType: forecastResult.signalType || 'co2_moer',
+      timestamp: latestPoint ? latestPoint.time : null,
+      intervalSeconds: forecastResult.intervalSeconds || 300,
+      convertedUnit: forecastResult.convertedUnit || 'g CO2/kWh',
+    });
+    setForecastError('');
+  }, []);
+
+  const loadRegionForecast = useCallback(async (regionCode = DEFAULT_REGION) => {
+    try {
+      const forecastResult = await getCarbonForecast(regionCode, 24);
+      applyForecastResult(forecastResult, regionCode);
+    } catch (err) {
+      console.error(`Failed to load forecast for ${regionCode}:`, err);
+      setCarbonForecast([]);
+      setCurrentIntensity(null);
+      setForecastInfo((prev) => ({ ...prev, region: regionCode, timestamp: null }));
+      setForecastError(err?.message || `Live forecast unavailable for ${regionCode}.`);
+    }
+  }, [applyForecastResult]);
+
+  // ------------------------------------------------
+  // LOAD JOBS, REGIONS, SETTINGS, ANALYTICS & LIVE FORECAST
   // ------------------------------------------------
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
+    setForecastError('');
 
     try {
-      const [jobsData, forecastResult] = await Promise.all([
+      const [jobsRes, regionsRes, settingsRes, analyticsRes, healthRes] = await Promise.all([
         getJobs(),
-        getCarbonForecast(DEFAULT_REGION, 24),
+        getRegions().catch(() => []),
+        getSettings().catch(() => null),
+        getAnalytics().catch(() => null),
+        getSystemHealth(true).catch((err) => ({
+          success: false,
+          message: err?.message || 'Backend health check failed',
+          database: { connected: false },
+          watttime: { configured: false, liveVerified: false, liveMessage: err?.message },
+        })),
       ]);
 
-      // Accept the forecast object returned by api.js.
-      const forecastPoints = forecastResult?.data;
+      setJobs(Array.isArray(jobsRes) ? jobsRes.map(normalizeJob) : []);
+      setRegions(Array.isArray(regionsRes) ? regionsRes : []);
+      setAnalytics(analyticsRes);
+      setSystemHealth(healthRes);
 
-      if (
-        !Array.isArray(forecastPoints) ||
-        forecastPoints.length === 0
-      ) {
-        throw new Error(
-          'WattTime returned no forecast points. Check the backend and API response.'
-        );
+      const effectiveRegion = settingsRes?.defaultRegion || DEFAULT_REGION;
+      if (settingsRes) {
+        setSettings((prev) => ({ ...prev, ...settingsRes }));
       }
 
-      const latestPoint = getLatestForecastPoint(
-        forecastPoints,
-        forecastResult?.intervalSeconds || 300
-      );
-
-      // Normalize all forecast points with consistent keys
-      const normalizedForecast = forecastPoints
-        .map((point) => {
-          const time = point?.time || point?.point_time;
-          const rawIntensity =
-            point?.carbonIntensity ??
-            point?.carbonIntensityGramsPerKWh ??
-            point?.value;
-          if (
-            rawIntensity === null ||
-            rawIntensity === undefined ||
-            rawIntensity === '' ||
-            typeof rawIntensity === 'boolean'
-          ) {
-            return null;
-          }
-          const intensity = Number(rawIntensity);
-          if (!time || !Number.isFinite(intensity) || intensity < 0) {
-            return null;
-          }
-          return {
-            ...point,
-            time,
-            carbonIntensity: intensity,
-            carbonIntensityGramsPerKWh: intensity,
-          };
-        })
-        .filter(Boolean);
-
-      setJobs(
-        Array.isArray(jobsData)
-          ? jobsData.map(normalizeJob)
-          : []
-      );
-
-      setCarbonForecast(normalizedForecast);
-      setCurrentIntensity(latestPoint ? latestPoint.intensity : null);
-
-      setForecastInfo({
-        region: forecastResult.region || DEFAULT_REGION,
-        source: forecastResult.source || 'WattTime API V3',
-        signalType: forecastResult.signalType || 'co2_moer',
-        timestamp: latestPoint ? latestPoint.time : null,
-        intervalSeconds: forecastResult.intervalSeconds || 300,
-        convertedUnit:
-          forecastResult.convertedUnit || 'g CO2/kWh',
-      });
-
+      await loadRegionForecast(effectiveRegion);
     } catch (err) {
       console.error('Failed to load application data:', err);
-
       setError(
         err?.message ||
-        'Unable to load saved jobs or the live WattTime forecast.'
+        'Unable to connect to the backend scheduler service.'
       );
-
-      // Never substitute mock forecast values on failure.
       setCarbonForecast([]);
       setCurrentIntensity(null);
-
-      setForecastInfo({
-        region: DEFAULT_REGION,
-        source: 'WattTime API V3',
-        signalType: 'co2_moer',
-        timestamp: null,
-        intervalSeconds: 300,
-        convertedUnit: 'g CO2/kWh',
-      });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadRegionForecast]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
   // ------------------------------------------------
-  // ADD A NEWLY SCHEDULED JOB
+  // ADD / UPDATE JOBS & REFRESH ANALYTICS
   // ------------------------------------------------
+
+  const refreshAnalytics = useCallback(async () => {
+    try {
+      const latest = await getAnalytics();
+      setAnalytics(latest);
+    } catch {
+      // Keep previous analytics if refresh fails silently
+    }
+  }, []);
 
   const handleAddJob = (newJob) => {
     const normalizedJob = normalizeJob(newJob);
@@ -355,6 +391,7 @@ export default function App() {
         (job) => job.id !== normalizedJob.id
       ),
     ]);
+    refreshAnalytics();
   };
 
   const handleUpdateJob = (updatedJob) => {
@@ -365,17 +402,23 @@ export default function App() {
         job.id === normalizedJob.id ? normalizedJob : job
       )
     );
+    refreshAnalytics();
   };
 
   // ------------------------------------------------
-  // UPDATE SETTINGS
+  // UPDATE SETTINGS (PERSISTED TO BACKEND)
   // ------------------------------------------------
 
-  const handleUpdateSettings = (newSettings) => {
+  const handleUpdateSettings = async (newSettings) => {
+    const saved = await updateSettings(newSettings);
     setSettings((previousSettings) => ({
       ...previousSettings,
-      ...newSettings,
+      ...saved,
     }));
+    if (saved?.defaultRegion && saved.defaultRegion !== forecastInfo.region) {
+      await loadRegionForecast(saved.defaultRegion);
+    }
+    return saved;
   };
 
   // ------------------------------------------------
@@ -407,16 +450,16 @@ export default function App() {
           />
 
           <main className="main-content">
-            {error && (
+            {(error || forecastError) && (
               <div
                 className="card error-message"
                 role="alert"
               >
                 <strong>
-                  Backend or WattTime Forecast Error
+                  {error ? 'Backend Connection Error' : 'WattTime Forecast Warning'}
                 </strong>
 
-                <p>{error}</p>
+                <p>{error || forecastError}</p>
 
                 <button
                   type="button"
@@ -434,6 +477,8 @@ export default function App() {
                 element={
                   <Dashboard
                     jobs={jobs}
+                    regions={regions}
+                    analytics={analytics}
                     carbonForecast={carbonForecast}
                     currentIntensity={currentIntensity}
                     forecastInfo={forecastInfo}
@@ -447,6 +492,8 @@ export default function App() {
                   <ScheduleWorkload
                     onAddJob={handleAddJob}
                     carbonForecast={carbonForecast}
+                    regions={regions}
+                    settings={settings}
                   />
                 }
               />
@@ -467,6 +514,9 @@ export default function App() {
                   <CarbonForecast
                     carbonForecast={carbonForecast}
                     forecastInfo={forecastInfo}
+                    regions={regions}
+                    forecastError={forecastError}
+                    onSelectRegion={loadRegionForecast}
                   />
                 }
               />
@@ -481,8 +531,10 @@ export default function App() {
                 element={
                   <Settings
                     settings={settings}
+                    regions={regions}
+                    systemHealth={systemHealth}
                     onUpdateSettings={handleUpdateSettings}
-                    onResetData={loadData}
+                    onRefreshStatus={loadData}
                   />
                 }
               />

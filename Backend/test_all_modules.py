@@ -3,6 +3,7 @@ End-to-End Automated Test Suite Verifying Modules 0 through 15.
 """
 
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 import json
@@ -35,7 +36,16 @@ from services.workload_executor import execute_controlled_workload
 class TestAllModules(unittest.TestCase):
 
     def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_db_path = Path(self.temp_dir.name) / "test_all_modules.db"
+        self.orig_db_path = database.DATABASE_PATH
+        database.DATABASE_PATH = self.temp_db_path
+        database.init_db()
         self.client = app.test_client()
+
+    def tearDown(self):
+        database.DATABASE_PATH = self.orig_db_path
+        self.temp_dir.cleanup()
 
     # ==========================================
     # MODULES 0, 1, 2: API Contract & Flask App
@@ -209,13 +219,28 @@ class TestAllModules(unittest.TestCase):
     # MODULE 11: Multi-Region Scheduling
     # ==========================================
     def test_module_11_multi_region_scheduling(self):
-        job = {"estimatedRuntime": 30, "duration": 30}
-        res = schedule_multi_region(job)
+        start_t = datetime.now(timezone.utc) + timedelta(minutes=10)
+        deadline = (start_t + timedelta(hours=2)).isoformat()
+        forecasts = {
+            reg: {
+                "source": "Test Forecast",
+                "region": reg,
+                "signalType": "co2_moer",
+                "intervalSeconds": 300,
+                "data": [
+                    {"time": (start_t + timedelta(minutes=5 * i)).isoformat(), "carbonIntensityGramsPerKWh": intensity}
+                    for i in range(12)
+                ],
+            }
+            for reg, intensity in [("CAISO_NORTH", 120.0), ("PJM_ROANOKE", 220.0), ("IE", 180.0)]
+        }
+        job = {"estimatedRuntime": 30, "duration": 30, "deadlineUtc": deadline}
+        res = schedule_multi_region(job, candidate_regions=["CAISO_NORTH", "PJM_ROANOKE", "IE"], regional_forecasts=forecasts)
         self.assertEqual(res["status"], "Scheduled")
-        self.assertIn("optimal_region", res)
+        self.assertEqual(res["optimal_region"], "CAISO_NORTH")
         self.assertIn("regional_comparison", res)
-        self.assertGreaterEqual(len(res["regional_comparison"]), 3)
-        print("PASS [Module 11]: Multi-region latency & cost penalty scoring verified.")
+        self.assertEqual(len(res["regional_comparison"]), 3)
+        print("PASS [Module 11]: Live-mode multi-region scheduling verified.")
 
     # ==========================================
     # MODULE 12: Multi-Objective Scheduler

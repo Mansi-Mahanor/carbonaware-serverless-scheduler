@@ -3,7 +3,9 @@ import os
 import uuid
 from pathlib import Path
 from werkzeug.utils import secure_filename
+from config import DEFAULT_WORKLOAD_POWER_WATTS, SUPPORTED_REGIONS
 from services.live_scheduler import schedule_live_workload
+from services.multi_region_scheduler import schedule_multi_region, resolve_region_id
 from services.watttime_service import get_live_forecast
 
 from flask import Blueprint, request, jsonify
@@ -185,7 +187,8 @@ def schedule():
             ),
 
             "carbonIntensity": result.get("carbonIntensity"),
-            "powerWatts": result.get("powerWatts", 1500.0),
+            "powerWatts": result.get("powerWatts", DEFAULT_WORKLOAD_POWER_WATTS),
+            "powerAssumptions": result.get("powerAssumptions"),
             "estimatedEnergy": result.get("estimatedEnergy"),
             "estimatedCO2": result.get("estimatedCO2"),
             "baselineCarbonIntensity": result.get("baselineCarbonIntensity"),
@@ -263,11 +266,20 @@ def schedule_live():
         # Type conversion for form submissions
         if isinstance(job.get("carbonAware"), str):
             job["carbonAware"] = job["carbonAware"].lower() in ("true", "1", "yes")
+        if isinstance(job.get("allowRegionChange"), str):
+            job["allowRegionChange"] = job["allowRegionChange"].lower() in ("true", "1", "yes")
         if isinstance(job.get("estimatedRuntime"), str):
             try:
                 job["estimatedRuntime"] = int(job["estimatedRuntime"])
             except ValueError:
                 pass
+        if isinstance(job.get("candidateRegions"), str):
+            try:
+                parsed_cr = json.loads(job["candidateRegions"])
+                if isinstance(parsed_cr, list):
+                    job["candidateRegions"] = parsed_cr
+            except Exception:
+                job["candidateRegions"] = [r.strip() for r in job["candidateRegions"].split(",") if r.strip()]
 
         # Validate and process uploaded workload file if attached
         if uploaded_file and uploaded_file.filename:
@@ -325,43 +337,100 @@ def schedule_live():
             }), 400
 
         horizon_hours = int(numeric_horizon)
+        job["horizonHours"] = horizon_hours
 
-        # Retrieve the live WattTime forecast.
-        forecast = get_live_forecast(
-            region="CAISO_NORTH",
-            signal_type="co2_moer",
-            horizon_hours=horizon_hours
+        allow_region_change = bool(job.get("allowRegionChange", False))
+        raw_region = job.get("region") or job.get("preferredRegion") or "CAISO_NORTH"
+        candidate_regions = job.get("candidateRegions")
+        is_auto_region = isinstance(raw_region, str) and raw_region.strip().upper() in ("AUTO", "MULTI_REGION", "MULTI-REGION")
+
+        use_multi_region = (
+            allow_region_change
+            or is_auto_region
+            or (isinstance(candidate_regions, list) and len(candidate_regions) > 1)
         )
 
-        # Report the actual timestamp span returned by the service.
-        coverage = get_forecast_coverage(forecast)
-        coverage["requestedHorizonHours"] = horizon_hours
-        coverage["coversRequestedHorizon"] = (
-    coverage["availableCoverageHours"] >= horizon_hours
-    and coverage["continuousCoverage"]
-)
+        if use_multi_region:
+            data_size_gb = job.get("dataSizeGb", 0.0)
+            result = schedule_multi_region(
+                job=job,
+                candidate_regions=candidate_regions,
+                data_size_gb=data_size_gb,
+                forecast_fetcher=get_live_forecast,
+            )
+            coverage = {
+                "requestedHorizonHours": horizon_hours,
+                "coverageStatus": result.get("coverageStatus"),
+                "regionsEvaluated": result.get("regionsEvaluated"),
+                "regionsAvailable": result.get("regionsAvailable"),
+            }
+            if result.get("status") == "Unavailable":
+                return jsonify({
+                    "success": False,
+                    "message": result.get("reason", "Live regional forecasts unavailable."),
+                    "data": result,
+                    "warnings": result.get("warnings", []),
+                    "saved": False,
+                }), 502
 
-        # Run the live deadline-aware scheduler.
-        result = schedule_live_workload(job, forecast)
+            if result.get("status") != "Scheduled":
+                return jsonify({
+                    "success": True,
+                    "message": result.get("reason", "No feasible scheduling window was found."),
+                    "data": result,
+                    "forecastCoverage": coverage,
+                    "saved": False,
+                }), 200
+        else:
+            single_region_id = resolve_region_id(raw_region) or "CAISO_NORTH"
+            region_profile = SUPPORTED_REGIONS[single_region_id]
+            watttime_code = region_profile["watttime_region"]
 
-        print("\n--- LIVE FORECAST DIAGNOSTIC ---")
-        print("Forecast region:", forecast.get("region"))
-        print("Forecast source:", forecast.get("source"))
-        print("Selected time:", result.get("selectedTimeUtc"))
-        print("Selected intensity:", result.get("averageCarbonIntensityGramsPerKWh"))
-        print("Estimated energy:", result.get("estimatedEnergyKWh"))
-        print("Estimated CO2:", result.get("estimatedCO2Grams"))
-        print("Estimated savings:", result.get("co2SavedGramsVsEarliest"))
-        print("--------------------------------\n")
+            try:
+                forecast = get_live_forecast(
+                    region=watttime_code,
+                    signal_type="co2_moer",
+                    horizon_hours=horizon_hours,
+                )
+            except Exception as forecast_err:
+                return jsonify({
+                    "success": False,
+                    "message": f"Failed to retrieve live forecast for {single_region_id}: {forecast_err}",
+                    "region": single_region_id,
+                    "saved": False,
+                }), 502
 
-        if result.get("status") != "Scheduled":
-            return jsonify({
-                "success": True,
-                "message": "No feasible scheduling window was found.",
-                "data": result,
-                "forecastCoverage": coverage,
-                "saved": False
-            }), 200
+            coverage = get_forecast_coverage(forecast)
+            coverage["requestedHorizonHours"] = horizon_hours
+            coverage["coversRequestedHorizon"] = (
+                coverage["availableCoverageHours"] >= horizon_hours
+                and coverage["continuousCoverage"]
+            )
+
+            result = schedule_live_workload(job, forecast)
+            if result.get("status") == "Scheduled":
+                result["region"] = single_region_id
+                result["cloudRegion"] = region_profile["cloud_region"]
+                result["coverageStatus"] = "complete"
+                result["warnings"] = []
+                result["regionalMetadata"] = {
+                    "multiRegionEnabled": False,
+                    "coverageStatus": "complete",
+                    "regionsRequested": [single_region_id],
+                    "regionsAvailable": 1,
+                    "selectedRegion": single_region_id,
+                    "selectedCloudRegion": region_profile["cloud_region"],
+                    "warnings": [],
+                }
+
+            if result.get("status") != "Scheduled":
+                return jsonify({
+                    "success": True,
+                    "message": "No feasible scheduling window was found.",
+                    "data": result,
+                    "forecastCoverage": coverage,
+                    "saved": False,
+                }), 200
 
         now = datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -379,7 +448,8 @@ def schedule_live():
             "completionTime": result["completionTimeUtc"],
             "selectedRegion": result["region"],
             "carbonIntensity": result["averageCarbonIntensityGramsPerKWh"],
-            "powerWatts": result.get("powerWatts", 1500.0),
+            "powerWatts": result.get("powerWatts", DEFAULT_WORKLOAD_POWER_WATTS),
+            "powerAssumptions": result.get("powerAssumptions"),
             "estimatedEnergy": result["estimatedEnergyKWh"],
             "estimatedCO2": result["estimatedCO2Grams"],
             "baselineCarbonIntensity": result.get("baselineCarbonIntensityGramsPerKWh"),
@@ -390,7 +460,12 @@ def schedule_live():
             "delayMinutes": result.get("delayMinutes"),
             "costUsd": result.get("costUsd"),
             "baselineCostUsd": result.get("baselineCostUsd"),
-            "optimizationObjective": job.get("optimizationObjective", "Carbon Priority"),
+            "optimizationObjective": result.get(
+                "optimizationObjective",
+                job.get("optimizationObjective", "Carbon"),
+            ),
+            "optimizationMetadata": result.get("optimizationMetadata"),
+            "regionalMetadata": result.get("regionalMetadata"),
             "status": "Scheduled",
             "priority": job.get("priority", "Normal"),
             "file_name": file_metadata["file_name"],

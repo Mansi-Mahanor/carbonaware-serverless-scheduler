@@ -2,19 +2,40 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
   Carbon-Aware Serverless Workload Scheduler (Module 14)
-  Production AWS Cloud Architecture Blueprint:
-  API Gateway -> AWS Lambda -> DynamoDB & Step Functions -> CloudWatch
+  AWS Serverless Architecture Blueprint:
+  API Gateway HTTP API -> AWS Lambda -> DynamoDB & Step Functions -> EventBridge
+
+Parameters:
+  WattTimeUsername:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: WattTime API v3 username (supply via SAM parameter overrides or Secrets Manager)
+  WattTimePassword:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: WattTime API v3 password (supply via SAM parameter overrides or Secrets Manager)
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARNING, ERROR]
 
 Globals:
   Function:
     Timeout: 30
     MemorySize: 512
     Runtime: python3.11
+    CodeUri: ../
     Environment:
       Variables:
+        STORAGE_BACKEND: dynamodb
         JOBS_TABLE: !Ref JobsDynamoDBTable
         CARBON_CACHE_TABLE: !Ref CarbonForecastCacheTable
         STATE_MACHINE_ARN: !Ref WorkloadExecutionStateMachine
+        WATTTIME_USERNAME: !Ref WattTimeUsername
+        WATTTIME_PASSWORD: !Ref WattTimePassword
+        LOG_LEVEL: !Ref LogLevel
 
 Resources:
   # ==========================================
@@ -32,6 +53,7 @@ Resources:
         AllowMethods:
           - GET
           - POST
+          - PUT
           - OPTIONS
 
   # ==========================================
@@ -78,19 +100,58 @@ Resources:
         Enabled: true
 
   # ==========================================
-  # 3. LAMBDA FUNCTIONS
+  # 3. LAMBDA FUNCTIONS (CodeUri: ../ packages Backend/)
   # ==========================================
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud_blueprint.lambda_handlers.health_handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref JobsDynamoDBTable
+      Events:
+        HealthApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/health
+            Method: GET
 
-  # Schedule Workload Lambda
+  RegionsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud_blueprint.lambda_handlers.regions_handler
+      Events:
+        RegionsApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/regions
+            Method: GET
+
+  LiveForecastFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud_blueprint.lambda_handlers.live_forecast_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CarbonForecastCacheTable
+      Events:
+        ForecastApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/carbon/live-forecast
+            Method: GET
+
   ScheduleWorkloadFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: lambda_handlers.schedule_handler
-      CodeUri: .
+      Handler: cloud_blueprint.lambda_handlers.schedule_handler
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref JobsDynamoDBTable
-        - DynamoDBReadPolicy:
+        - DynamoDBCrudPolicy:
             TableName: !Ref CarbonForecastCacheTable
         - StepFunctionsExecutionPolicy:
             StateMachineName: !GetAtt WorkloadExecutionStateMachine.Name
@@ -102,12 +163,53 @@ Resources:
             Path: /api/schedule-live
             Method: POST
 
-  # Execute Workload Lambda
+  JobsQueryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud_blueprint.lambda_handlers.jobs_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsDynamoDBTable
+      Events:
+        ListJobsApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/jobs
+            Method: GET
+        GetJobApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/jobs/{id}
+            Method: GET
+        CancelJobApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CarbonAwareHttpApi
+            Path: /api/jobs/{id}/cancel
+            Method: POST
+
+  MarkRunningFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud_blueprint.lambda_handlers.mark_running_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsDynamoDBTable
+
+  MarkFailedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud_blueprint.lambda_handlers.mark_failed_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsDynamoDBTable
+
   ExecuteWorkloadFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: lambda_handlers.execute_handler
-      CodeUri: .
+      Handler: cloud_blueprint.lambda_handlers.execute_handler
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref JobsDynamoDBTable
@@ -119,12 +221,10 @@ Resources:
             Path: /api/jobs/{id}/execute
             Method: POST
 
-  # Periodic Carbon Sync Lambda (EventBridge trigger)
   CarbonSyncFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: lambda_handlers.carbon_sync_handler
-      CodeUri: .
+      Handler: cloud_blueprint.lambda_handlers.carbon_sync_handler
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref CarbonForecastCacheTable
@@ -136,12 +236,10 @@ Resources:
             Name: WattTimeForecastSyncRule
             Description: Sync WattTime 5-minute MOER forecasts to DynamoDB cache
 
-  # Analytics Lambda
   AnalyticsFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: lambda_handlers.analytics_handler
-      CodeUri: .
+      Handler: cloud_blueprint.lambda_handlers.analytics_handler
       Policies:
         - DynamoDBReadPolicy:
             TableName: !Ref JobsDynamoDBTable
@@ -169,25 +267,58 @@ Resources:
             Next: MarkRunning
           MarkRunning:
             Type: Task
-            Resource: !GetAtt ExecuteWorkloadFunction.Arn
+            Resource: !GetAtt MarkRunningFunction.Arn
             Parameters:
               job_id.$: $.jobId
-              action: START
+            ResultPath: $.markRunningResult
+            Retry:
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 2
+                MaxAttempts: 2
+                BackoffRate: 2.0
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.errorInfo
+                Next: MarkFailed
             Next: ExecuteWorkload
           ExecuteWorkload:
             Type: Task
             Resource: !GetAtt ExecuteWorkloadFunction.Arn
             Parameters:
               job_id.$: $.jobId
-              action: RUN
+            ResultPath: $.executionResult
+            TimeoutSeconds: 60
+            Retry:
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 3
+                MaxAttempts: 1
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.errorInfo
+                Next: MarkFailed
             Next: MarkCompleted
           MarkCompleted:
             Type: Pass
             Result: WorkloadCompletedSuccessfully
             End: true
+          MarkFailed:
+            Type: Task
+            Resource: !GetAtt MarkFailedFunction.Arn
+            Parameters:
+              job_id.$: $.jobId
+              error.$: $.errorInfo
+            Next: WorkflowFailed
+          WorkflowFailed:
+            Type: Fail
+            Error: WorkloadExecutionError
+            Cause: Workload execution failed in Step Functions state machine
       Policies:
         - LambdaInvokePolicy:
+            FunctionName: !Ref MarkRunningFunction
+        - LambdaInvokePolicy:
             FunctionName: !Ref ExecuteWorkloadFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref MarkFailedFunction
 
 Outputs:
   ApiEndpoint:
@@ -196,6 +327,9 @@ Outputs:
   JobsTableArn:
     Description: DynamoDB Jobs Table ARN
     Value: !GetAtt JobsDynamoDBTable.Arn
+  CarbonCacheTableArn:
+    Description: DynamoDB Carbon Forecast Cache Table ARN
+    Value: !GetAtt CarbonForecastCacheTable.Arn
   StateMachineArn:
     Description: Workload Execution State Machine ARN
     Value: !Ref WorkloadExecutionStateMachine

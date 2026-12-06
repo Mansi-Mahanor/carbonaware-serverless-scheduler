@@ -1,0 +1,10 @@
+# Exclude local runtime databases, user uploads, tests, and offline experiment outputs
+# from AWS SAM Lambda deployment packages.
+data/scheduler.db
+data/uploads/*
+data/outputs/*
+experimentation/*
+test_*.py
+__pycache__/
+*.pyc
+.env

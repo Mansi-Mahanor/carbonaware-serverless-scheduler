@@ -405,11 +405,11 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
                 <span className="prop-label">
                   <Clock size={16} />
-                  Estimated Runtime
+                  Estimated Workload Runtime
                 </span>
 
                 <span className="prop-value">
-                  {job.estimatedRuntime} minutes
+                  {job.estimatedRuntime} minutes (planned)
                 </span>
 
               </div>
@@ -419,7 +419,7 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
                 <span className="prop-label">
                   <Clock size={16} />
-                  Actual Wall-Clock Runtime
+                  Actual Script Wall-Clock Runtime (Demo)
                 </span>
 
                 <span className="prop-value">
@@ -497,11 +497,11 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
                 <span className="prop-label">
                   <Zap size={16} />
-                  Estimated Energy
+                  Estimated Energy (Model)
                 </span>
 
                 <span className="prop-value">
-                  {job.estimatedEnergy != null ? `${job.estimatedEnergy} kWh` : 'N/A'}
+                  {job.estimatedEnergy != null ? `${job.estimatedEnergy} kWh (est.)` : 'Unavailable'}
                 </span>
 
               </div>
@@ -511,12 +511,12 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
 
                 <span className="prop-label">
                   <Leaf size={16} />
-                  Estimated CO₂
+                  Estimated CO₂ (Model)
                 </span>
 
                 <span className="prop-value text-green-accent font-medium">
 
-                  {job.estimatedCO2 != null ? `${job.estimatedCO2} gCO₂` : 'N/A'}
+                  {job.estimatedCO2 != null ? `${job.estimatedCO2} gCO₂ (est.)` : 'Unavailable'}
 
                 </span>
 
@@ -591,16 +591,18 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
               <div className="prop-item">
 
                 <span className="prop-label">
-                  CO₂ Saved
+                  CO₂ Delta vs. Baseline
                 </span>
 
                 <span className="prop-value text-green-accent font-bold">
 
-                  {job.baselineCo2 != null && Number(job.baselineCo2) === 0 && job.baselineCarbonIntensity != null
-                    ? '0.00 gCO₂'
-                    : job.co2Saved != null
-                      ? `${Number(job.co2Saved).toFixed(2)} gCO₂`
-                      : 'Unavailable'}
+                  {job.baselineCo2 == null && job.baselineCarbonIntensity == null
+                    ? 'Unavailable'
+                    : job.baselineCo2 != null && Number(job.baselineCo2) === 0 && Number(job.co2Saved ?? 0) === 0
+                      ? '0.00 gCO₂'
+                      : job.co2Saved != null
+                        ? `${Number(job.co2Saved).toFixed(3)} gCO₂`
+                        : 'Unavailable'}
 
                 </span>
 
@@ -637,21 +639,21 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
                 </span>
               </div>
               <div className="prop-item">
-                <span className="prop-label"><Leaf size={16} /> Scheduled CO₂</span>
+                <span className="prop-label"><Leaf size={16} /> Scheduled CO₂ (Model Est.)</span>
                 <span className="prop-value text-green-accent font-bold">
-                  {job.estimatedCO2 != null ? `${Number(job.estimatedCO2).toFixed(2)} gCO₂` : 'Unavailable'}
+                  {job.estimatedCO2 != null ? `${Number(job.estimatedCO2).toFixed(3)} gCO₂` : 'Unavailable'}
                 </span>
               </div>
               <div className="prop-item">
                 <span className="prop-label"><TrendingDown size={16} /> CO₂ Reduction</span>
                 <span className="prop-value text-green-accent font-bold">
-                  {job.baselineCo2 != null && Number(job.baselineCo2) === 0
-                    ? '0.0%'
+                  {job.baselineCo2 == null && job.baselineCarbonIntensity == null
+                    ? 'Unavailable'
                     : job.co2ReductionPercent != null
                       ? `${Number(job.co2ReductionPercent).toFixed(1)}%`
-                      : job.baselineCo2 != null && Number(job.baselineCo2) > 0 && job.co2Saved != null
-                        ? `${((Number(job.co2Saved) / Number(job.baselineCo2)) * 100).toFixed(1)}%`
-                        : 'Unavailable'}
+                      : job.baselineCo2 != null && Number(job.baselineCo2) === 0 && Number(job.estimatedCO2 ?? 0) === 0
+                        ? '0.0%'
+                        : 'Undefined (0 baseline)'}
                 </span>
               </div>
               <div className="prop-item">
@@ -661,20 +663,39 @@ export default function JobDetails({ jobs = [], onUpdateJob = null }) {
                 </span>
               </div>
               <div className="prop-item">
-                <span className="prop-label"><DollarSign size={16} /> Serverless Cost</span>
+                <span className="prop-label"><DollarSign size={16} /> Estimated Serverless Cost</span>
                 <span className="prop-value">
                   {job.costUsd != null ? `$${Number(job.costUsd).toFixed(5)} USD` : 'Unavailable'}
                 </span>
               </div>
               <div className="prop-item">
-                <span className="prop-label"><DollarSign size={16} /> Cost Savings</span>
-                <span className="prop-value text-green-accent">
+                <span className="prop-label"><DollarSign size={16} /> Cost Delta vs. Baseline</span>
+                <span className="prop-value">
                   {job.baselineCostUsd != null && job.costUsd != null
-                    ? `$${Math.max(0, Number(job.baselineCostUsd) - Number(job.costUsd)).toFixed(5)} USD`
+                    ? `$${(Number(job.baselineCostUsd) - Number(job.costUsd)).toFixed(5)} USD`
                     : 'Unavailable'}
                 </span>
               </div>
             </div>
+
+            {job.optimizationMetadata?.explanation && (
+              <div style={{ marginTop: 12, fontSize: 13, color: '#475569' }}>
+                <strong>Optimization Decision:</strong> {job.optimizationMetadata.explanation}
+              </div>
+            )}
+            {job.powerAssumptions && (
+              <div style={{ marginTop: 6, fontSize: 12, color: '#64748b' }}>
+                Power Model: {job.powerAssumptions.power_watts} W ({job.powerAssumptions.power_model},{' '}
+                {job.powerAssumptions.cpu_cores} vCPU, {job.powerAssumptions.memory_gb} GB RAM) ·
+                Hardware energy measurement: Not implemented (model estimate only).
+              </div>
+            )}
+            {job.regionalMetadata?.warnings?.length > 0 && (
+              <div style={{ marginTop: 6, fontSize: 12, color: '#b45309' }}>
+                Regional Coverage ({job.regionalMetadata.coverageStatus}):{' '}
+                {job.regionalMetadata.warnings.join(' | ')}
+              </div>
+            )}
           </div>
         </div>
 

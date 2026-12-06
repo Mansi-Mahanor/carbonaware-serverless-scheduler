@@ -34,11 +34,11 @@ export default function History({ jobs = [] }) {
                   <tr>
                     <th>Job ID & Name</th>
                     <th>Est. Runtime</th>
-                    <th>Actual Runtime</th>
+                    <th>Actual Script Runtime</th>
                     <th>Carbon Intensity</th>
-                    <th>Est. Energy</th>
-                    <th>CO₂ Emissions</th>
-                    <th>CO₂ Saved</th>
+                    <th>Est. Energy (Model)</th>
+                    <th>Est. CO₂ (Model)</th>
+                    <th>CO₂ Delta</th>
                     <th>Est. Cost</th>
                     <th>Execution Time</th>
                     <th>Status</th>
@@ -83,11 +83,13 @@ export default function History({ jobs = [] }) {
                         {job.estimatedCO2 != null ? `${job.estimatedCO2} gCO₂` : 'N/A'}
                       </td>
                       <td className="font-bold text-green-accent">
-                        {job.baselineCo2 != null && Number(job.baselineCo2) === 0 && job.baselineCarbonIntensity != null
-                          ? '0.0 g (0.0%)'
-                          : job.co2Saved != null
-                            ? `${Number(job.co2Saved).toFixed(2)} g${job.co2ReductionPercent != null ? ` (${Number(job.co2ReductionPercent).toFixed(1)}%)` : ''}`
-                            : 'N/A'}
+                        {job.baselineCo2 == null && job.baselineCarbonIntensity == null
+                          ? 'Unavailable'
+                          : job.baselineCo2 != null && Number(job.baselineCo2) === 0 && Number(job.co2Saved ?? 0) === 0
+                            ? '0.0 g (0.0%)'
+                            : job.co2Saved != null
+                              ? `${Number(job.co2Saved).toFixed(2)} g${job.co2ReductionPercent != null ? ` (${Number(job.co2ReductionPercent).toFixed(1)}%)` : ''}`
+                              : 'Unavailable'}
                       </td>
                       <td className="font-mono text-sm">
                         {job.costUsd != null ? `$${Number(job.costUsd).toFixed(5)}` : 'N/A'}

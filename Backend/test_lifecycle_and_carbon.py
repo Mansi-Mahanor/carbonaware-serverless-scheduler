@@ -172,9 +172,10 @@ class TestLifecycleAndCarbon(unittest.TestCase):
         self.assertEqual(out["actual_wall_clock_seconds"], completed["actual_runtime_seconds"])
         self.assertIn("Simulated Demonstration", out["execution_mode"])
 
-        # Planned energy & emissions must stay consistent with scheduled workload (10 min @ 1500W = 0.25 kWh)
-        self.assertEqual(completed["estimated_energy"], 0.25)
-        self.assertEqual(completed["estimated_co2"], 25.0)
+        # Planned energy & emissions must stay consistent with standardized component power (10 min @ 60.76W = 0.010127 kWh)
+        self.assertEqual(completed["power_watts"], 60.76)
+        self.assertEqual(completed["estimated_energy"], 0.010127)
+        self.assertEqual(completed["estimated_co2"], 1.013)
 
     # 4. Zero carbon intensity is handled correctly end-to-end
     @patch("routes.schedule_routes.get_live_forecast")
@@ -199,12 +200,12 @@ class TestLifecycleAndCarbon(unittest.TestCase):
         # Verify 0.0 carbon intensity was selected and preserved
         self.assertEqual(saved_job["carbon_intensity"], 0.0)
         self.assertEqual(saved_job["carbonIntensity"], 0.0)
-        self.assertEqual(saved_job["estimated_energy"], 0.25)
+        self.assertEqual(saved_job["estimated_energy"], 0.010127)
         self.assertEqual(saved_job["estimated_co2"], 0.0)
         self.assertEqual(saved_job["estimatedCO2"], 0.0)
-        # Earliest was 200.0 => baseline CO2 = 0.25 * 200 = 50.0 g => saved 50.0 g (100%)
-        self.assertEqual(saved_job["baseline_co2"], 50.0)
-        self.assertEqual(saved_job["co2_saved"], 50.0)
+        # Earliest was 200.0 => baseline CO2 = 0.010126667 * 200 = 2.025 g => saved 2.025 g (100%)
+        self.assertEqual(saved_job["baseline_co2"], 2.025)
+        self.assertEqual(saved_job["co2_saved"], 2.025)
         self.assertEqual(saved_job["co2_reduction_percent"], 100.0)
 
         # Execute when due and ensure estimated_co2 stays 0.0 (NOT overwritten with 100.0 fallback)
@@ -212,9 +213,9 @@ class TestLifecycleAndCarbon(unittest.TestCase):
         exec_res = execute_controlled_workload(job_id, now=selected_dt)
         completed = exec_res["job"]
         self.assertEqual(completed["carbon_intensity"], 0.0)
-        self.assertEqual(completed["estimated_energy"], 0.25)
+        self.assertEqual(completed["estimated_energy"], 0.010127)
         self.assertEqual(completed["estimated_co2"], 0.0)
-        self.assertEqual(completed["co2_saved"], 50.0)
+        self.assertEqual(completed["co2_saved"], 2.025)
 
     # 5. Missing carbon intensity handled differently from zero
     def test_missing_carbon_intensity_distinguished_from_zero(self):
@@ -362,10 +363,10 @@ class TestLifecycleAndCarbon(unittest.TestCase):
         for snake, camel in pairs:
             self.assertEqual(fetched[snake], fetched[camel], f"Mismatch between {snake} and {camel}")
 
-        # Verify analytics matches persisted job data (75% reduction, 20 min delay, 75.0 g saved)
+        # Verify analytics matches persisted job data (75% reduction, 20 min delay, 3.038 g saved)
         analytics = self.client.get("/api/analytics").get_json()["data"]
         self.assertEqual(analytics["total_jobs"], 1)
-        self.assertEqual(analytics["co2_saved"], 75.0)
+        self.assertEqual(analytics["co2_saved"], 3.04)
         self.assertEqual(analytics["average_reduction"], 75.0)
         self.assertEqual(analytics["average_delay"], 20.0)
 

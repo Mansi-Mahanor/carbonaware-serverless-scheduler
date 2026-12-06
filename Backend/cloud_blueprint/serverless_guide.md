@@ -1,6 +1,6 @@
-# AWS Cloud Serverless Implementation Blueprint (Module 14)
+# AWS Cloud Serverless Architecture Blueprint (Module 14)
 
-This blueprint documents the production-ready migration of the **Carbon-Aware Serverless Workload Scheduler** to Amazon Web Services (AWS) using native serverless primitives.
+> **Verification Status:** Blueprint only (`Implemented and locally verified with SAM YAML syntax parsing, Lambda handler contract tests, and mocked boto3 DynamoDB/Step Functions adapters`). **Not deployed to a live AWS account** and `sam validate` CLI was not executed locally because AWS SAM CLI is not installed in this environment.
 
 ---
 
@@ -11,80 +11,94 @@ This blueprint documents the production-ready migration of the **Carbon-Aware Se
                                    │
                                    ▼
                        Amazon API Gateway (HTTP API)
-                                   │
-                     ┌─────────────┴─────────────┐
-                     ▼                           ▼
-          ScheduleWorkload Lambda        Analytics Lambda
-                     │                           │
-          ┌──────────┼──────────┐                │
-          ▼          ▼          ▼                ▼
-      DynamoDB    WattTime    AWS Step       DynamoDB
-     Jobs Table    API v3     Functions      Jobs Table
-                                │
-                    ┌───────────┴───────────┐
-                    │ Wait until selected   │
-                    │ optimal carbon slot   │
-                    └───────────┬───────────┘
-                                ▼
-                     ExecuteWorkload Lambda
-                                │
-                                ▼
-                       DynamoDB / S3 Output
+         ┌─────────────┬───────────┼───────────┬─────────────┐
+         ▼             ▼           ▼           ▼             ▼
+    HealthFn     RegionsFn   ForecastFn   ScheduleFn     Jobs/AnalyticsFn
+                                               │
+                                    ┌──────────┴──────────┐
+                                    ▼                     ▼
+                                DynamoDB             AWS Step Functions
+                        (CarbonAwareWorkloadJobs    (WaitForOptimalSlot)
+                         & CarbonForecastCache)           │
+                                                          ▼
+                                               MarkRunning -> ExecuteWorkload
+                                                    └─(Catch)─► MarkFailed
 ```
 
 ---
 
-## 2. Serverless Component Breakdown
+## 2. Persistence Abstraction & DynamoDB Schema
 
-| AWS Service | Role in Architecture |
-|---|---|
-| **API Gateway HTTP API** | Low-latency, cost-effective REST endpoint routing `/api/*` to Lambda functions with built-in CORS. |
-| **AWS Lambda** | Stateless compute for scheduling logic, execution dispatches, WattTime sync, and analytics aggregation. |
-| **Amazon DynamoDB** | Highly scalable NoSQL database for jobs (`CarbonAwareWorkloadJobs`) and carbon cache (`CarbonForecastCache`). |
-| **AWS Step Functions** | Durable workflow execution using `Wait` state until the scheduled timestamp, eliminating polling servers. |
-| **Amazon EventBridge** | 5-minute scheduled rule (`rate(5 minutes)`) triggering `CarbonSyncFunction` to keep the carbon cache updated. |
-| **Amazon CloudWatch** | Centralized logging, alarms on execution failures, and carbon emissions dashboard widgets. |
+Application persistence in [`Backend/persistence.py`](../persistence.py) separates storage adapters cleanly:
+- **Local Development / Tests:** `SQLiteJobRepository` and `SQLiteCarbonCacheRepository` (`Backend/data/scheduler.db`).
+- **AWS Lambda Deployment:** `DynamoDBJobRepository` and `DynamoDBCarbonCacheRepository` selected automatically when `STORAGE_BACKEND=dynamodb` (set in `template.yaml` Globals). Zero local SQLite or `/var/task` writes occur in AWS mode; transient demonstration outputs write to `/tmp/carbon_scheduler_outputs/`.
+
+### DynamoDB Tables & Access Patterns
+
+1. **`CarbonAwareWorkloadJobs`**
+   - **Partition Key:** `job_id` (`S`)
+   - **GSI (`StatusIndex`):** `status` (`S`), Projection `ALL`
+   - **Access Patterns:**
+     - `GetItem` by `job_id` (`GET /api/jobs/{id}`, `MarkRunning`, `ExecuteWorkload`, `MarkFailed`)
+     - `PutItem` for job creation and atomic updates
+     - `Query` on `StatusIndex` by `status` or `Scan` for analytics aggregation
+2. **`CarbonForecastCache`**
+   - **Partition Key:** `region` (`S`)
+   - **Sort Key:** `timestamp` (`S`, ISO-8601 UTC)
+   - **TTL:** `ttl` (`N`, 7-day retention)
+   - **Access Pattern:** Batch-written every 5 minutes by `CarbonSyncFunction` (`EventBridge`) and queried by `region` + `timestamp` range.
 
 ---
 
-## 3. Step Functions Workflow Definition
+## 3. Step Functions Workflow & Lambda Contracts
 
-The execution workflow is modeled as an AWS Step Functions State Machine:
-
-1. **WaitForOptimalSlot (`Wait`)**: Reads `$.selectedTimeUtc` and pauses execution until that exact timestamp.
-2. **MarkRunning (`Task`)**: Invokes `ExecuteWorkloadFunction` with `action: START` to update job status to `Running`.
-3. **ExecuteWorkload (`Task`)**: Executes the controlled Python workload (CSV processing, ML training, or file compression), recording execution metrics.
-4. **MarkCompleted (`Pass`)**: Sets terminal state to `Completed` and publishes carbon savings metrics to CloudWatch.
+`WorkloadExecutionStateMachine` executes:
+1. **`WaitForOptimalSlot` (`Wait`)**: Waits until `$.selectedTimeUtc` (`TimestampPath`).
+2. **`MarkRunning` (`Task`)**: Invokes `MarkRunningFunction` with `{"job_id": "..."}` (2 retries, Catch -> `MarkFailed`).
+3. **`ExecuteWorkload` (`Task`)**: Invokes `ExecuteWorkloadFunction` with `{"job_id": "..."}` (60s timeout, 1 retry, Catch -> `MarkFailed`).
+4. **`MarkCompleted` (`Pass`)**: Completes state machine cleanly.
+5. **`MarkFailed` (`Task`) -> `WorkflowFailed` (`Fail`)**: Records `Failed` status and error payload in DynamoDB.
 
 ---
 
-## 4. Deployment Instructions (AWS SAM)
+## 4. Environment Variables
+
+| Variable | Required In | Description |
+|---|---|---|
+| `STORAGE_BACKEND` | AWS Lambda | `dynamodb` in SAM template (`sqlite` locally) |
+| `JOBS_TABLE` | AWS Lambda | DynamoDB Jobs table name (`!Ref JobsDynamoDBTable`) |
+| `CARBON_CACHE_TABLE` | AWS Lambda | DynamoDB Forecast cache table name |
+| `STATE_MACHINE_ARN` | `ScheduleWorkloadFunction` | Step Functions ARN for async delayed execution |
+| `WATTTIME_USERNAME` | Forecast/Schedule/Sync | WattTime API v3 username (`NoEcho` SAM parameter) |
+| `WATTTIME_PASSWORD` | Forecast/Schedule/Sync | WattTime API v3 password (`NoEcho` SAM parameter) |
+| `SYNC_REGIONS` | `CarbonSyncFunction` | Comma-separated WattTime regions to sync (default `CAISO_NORTH`) |
+| `LOG_LEVEL` | All Lambdas | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
+
+---
+
+## 5. SAM Packaging & Deployment Prerequisites
+
+- `template.yaml` uses `CodeUri: ../` (`Backend/`) paired with `Backend/.samignore` so all shared modules (`config.py`, `persistence.py`, `services/`, `workloads/`, `requirements.txt`) are packaged into each Lambda while excluding local SQLite DBs, uploads, tests, and experiment outputs.
 
 ### Prerequisites
-- AWS CLI configured with administrator credentials (`aws configure`)
+- AWS Account with IAM permissions for CloudFormation, API Gateway, Lambda, DynamoDB, Step Functions, and EventBridge
+- AWS CLI configured (`aws configure`)
 - AWS SAM CLI installed (`sam --version`)
-- Python 3.11+
+- Valid WattTime API v3 credentials
 
-### Step-by-Step Deployment
+### Validation & Deployment Commands
 ```bash
 cd Backend/cloud_blueprint
 
-# 1. Validate SAM template syntax
+# 1. Validate SAM template
 sam validate -t template.yaml
 
 # 2. Build deployment package
 sam build -t template.yaml
 
-# 3. Deploy to your AWS account
+# 3. Deploy with parameter overrides (never commit credentials)
 sam deploy --guided \
   --stack-name carbon-aware-scheduler \
-  --capabilities CAPABILITY_IAM
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides WattTimeUsername=<USER> WattTimePassword=<PASS>
 ```
-
----
-
-## 5. Cost & Carbon Efficiency Analysis
-
-- **Lambda Execution**: Typical scheduling and workload executions run well within the AWS Free Tier (1,000,000 free requests/month, 3.2M seconds of compute).
-- **DynamoDB**: On-Demand capacity mode (`PAY_PER_REQUEST`) incurs zero cost during idle periods.
-- **Estimated Operating Cost**: $<\$0.50/\text{month}$ for typical demonstration workloads.

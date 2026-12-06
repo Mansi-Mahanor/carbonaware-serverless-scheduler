@@ -5,6 +5,7 @@ import json
 import io
 import tempfile
 import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
 import database
@@ -15,8 +16,17 @@ from app import app
 class TestPhasesSuite(unittest.TestCase):
 
     def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_db_path = Path(self.temp_dir.name) / "test_phases.db"
+        self.orig_db_path = database.DATABASE_PATH
+        database.DATABASE_PATH = self.temp_db_path
+        database.init_db()
         self.app = app
         self.client = self.app.test_client()
+
+    def tearDown(self):
+        database.DATABASE_PATH = self.orig_db_path
+        self.temp_dir.cleanup()
 
     def test_database_schema_and_columns(self):
         """Phase 5: Verify that jobs table has file metadata columns."""

@@ -192,9 +192,12 @@ class TestPriority1BugFixes(unittest.TestCase):
 
         out_dir = Path(self.temp_dir.name) / "dp_outputs"
 
-        # 1. Process existing diabetes.csv dataset
-        diabetes_path = Path(__file__).resolve().parent / "data" / "uploads" / "1792745032_diabetes.csv"
-        self.assertTrue(diabetes_path.is_file(), f"Missing fixture: {diabetes_path}")
+        # 1. Process synthetic multi-column numeric CSV dataset (hermetic, no external upload dependency)
+        diabetes_path = Path(self.temp_dir.name) / "diabetes_fixture.csv"
+        rows_csv = ["Pregnancies,Glucose,BloodPressure,BMI,Age,Outcome"]
+        for idx in range(768):
+            rows_csv.append(f"{idx % 10},{90 + (idx % 60)},{70 + (idx % 20)},{25.0 + (idx % 10)},{22 + (idx % 40)},{idx % 2}")
+        diabetes_path.write_text("\n".join(rows_csv) + "\n", encoding="utf-8")
 
         res_diabetes = run_data_processing(
             input_file_path=str(diabetes_path),
@@ -308,10 +311,22 @@ class TestPriority1BugFixes(unittest.TestCase):
         from data.carbon_forecast import CARBON_FORECAST
 
         runtime = 30
-        # 1. Multi-region constrained to us-east-1 (same region/data as CARBON_FORECAST "US East")
+        start_t = datetime.now(timezone.utc) + timedelta(minutes=10)
+        live_forecast = {
+            "source": "Test",
+            "region": "PJM_ROANOKE",
+            "signalType": "co2_moer",
+            "intervalSeconds": 300,
+            "data": [
+                {"time": (start_t + timedelta(minutes=5 * i)).isoformat(), "carbonIntensityGramsPerKWh": 105.0}
+                for i in range(10)
+            ],
+        }
+        # 1. Multi-region constrained to us-east-1 (alias for PJM_ROANOKE)
         mr_res = schedule_multi_region(
-            {"estimatedRuntime": runtime},
-            candidate_regions=["us-east-1"]
+            {"estimatedRuntime": runtime, "deadlineUtc": (start_t + timedelta(hours=2)).isoformat()},
+            candidate_regions=["us-east-1"],
+            regional_forecasts={"PJM_ROANOKE": live_forecast},
         )
         # Main legacy scheduler constrained to US East (us-east-1) with 22:00 deadline
         main_res = schedule_workload(
@@ -325,24 +340,14 @@ class TestPriority1BugFixes(unittest.TestCase):
             CARBON_FORECAST,
         )
 
-        # Both must pick intensity 105.0 at 14:00, energy 0.75 kWh (1500 W * 0.5h / 1000)
+        # Both must pick intensity 105.0, energy 0.03038 kWh (60.76 W * 0.5h / 1000)
         self.assertEqual(mr_res["power_watts"], DEFAULT_WORKLOAD_POWER_WATTS)
         self.assertEqual(mr_res["carbon_intensity"], main_res["carbonIntensity"])
         self.assertEqual(mr_res["estimated_energy_kwh"], main_res["estimatedEnergy"])
-        self.assertEqual(mr_res["estimated_energy_kwh"], 0.75)
+        self.assertEqual(mr_res["estimated_energy_kwh"], 0.03038)
         self.assertAlmostEqual(mr_res["estimated_co2_grams"], main_res["estimatedCO2"], delta=0.1)
 
         # 2. Also verify exact parity with live_scheduler for same runtime (30 min) and intensity (105.0)
-        start_t = datetime.now(timezone.utc) + timedelta(minutes=10)
-        live_forecast = {
-            "source": "Test",
-            "region": "CAISO_NORTH",
-            "signalType": "co2_moer",
-            "data": [
-                {"time": (start_t + timedelta(minutes=5 * i)).isoformat(), "carbonIntensityGramsPerKWh": 105.0}
-                for i in range(6)
-            ],
-        }
         live_res = schedule_live_workload(
             {
                 "estimatedRuntime": runtime,
